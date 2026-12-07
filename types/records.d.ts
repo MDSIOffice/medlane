@@ -551,7 +551,7 @@ interface IncomingSale extends IncomingSaleLine {
   migrated?: boolean; noPo?: boolean;
   lines?: IncomingSaleLine[];
 }
-interface ClientRowData { name?: string; creditLimit?: unknown; archived?: boolean }
+interface ClientRowData { name?: string; creditLimit?: unknown; archived?: boolean; salesperson?: string }
 interface InventoryRowData { code?: string; branch?: string; lot?: string; qty?: unknown }
 interface DemoRequestData { status?: string; lines?: { type?: string }[] }
 interface PoRowData { id?: string; client?: string; status?: string }

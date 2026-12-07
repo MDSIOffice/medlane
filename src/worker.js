@@ -1380,7 +1380,7 @@ async function sendDiscordWebhookUrl(env, webhookUrl, { content = "", embeds = [
   const payload = wait ? await response.json().catch(() => null) : null;
   if (!response.ok && response.status !== 204) {
     const text = payload ? JSON.stringify(payload).slice(0, 500) : await response.text().catch(() => "");
-    throw new Error(`Discord webhook failed: ${label}: ${response.status} ${text}`);
+    throw Object.assign(new Error(`Discord webhook failed: ${label}: ${response.status} ${text}`), { status: response.status });
   }
   return { sent: true, provider: "discord", messageId: payload?.id || null };
 }
@@ -4266,8 +4266,8 @@ function paymentRequestPrintableHtml(request) {
     const taxBase = withholdingBaseFromGross(gross);
     const withholdingTax = hasWithholding(request.withholdingTax) ? roundCurrency(taxBase * 0.05) : 0;
     const expandedWithholdingTax = hasWithholding(request.expandedWithholdingTax) ? roundCurrency(taxBase * 0.01) : 0;
-    total = roundCurrency(Math.max(gross - withholdingTax - expandedWithholdingTax, 0));
-    tableHtml = `<table><thead><tr><th>Date</th><th>Particulars</th><th>Amount</th></tr></thead><tbody>${items.map((/** @type {any} */ item, /** @type {any} */ index) => `<tr><td>${index === 0 ? escapeHtml(request.date) : ""}</td><td>${escapeHtml(item.particulars)}</td><td>${money(item.amount)}</td></tr>`).join("")}${withholdingTax ? `<tr><td colspan="2">Less: Withholding Tax 5%</td><td>${moneyWithCents(withholdingTax)}</td></tr>` : ""}${expandedWithholdingTax ? `<tr><td colspan="2">Less: Expanded Withholding Tax 1%</td><td>${moneyWithCents(expandedWithholdingTax)}</td></tr>` : ""}<tr><td colspan="2"><strong>Total</strong></td><td><strong>${money(total)}</strong></td></tr></tbody></table>`;
+    total = roundCurrency(gross + withholdingTax + expandedWithholdingTax);
+    tableHtml = `<table><thead><tr><th>Date</th><th>Particulars</th><th>Amount</th></tr></thead><tbody>${items.map((/** @type {any} */ item, /** @type {any} */ index) => `<tr><td>${index === 0 ? escapeHtml(request.date) : ""}</td><td>${escapeHtml(item.particulars)}</td><td>${money(item.amount)}</td></tr>`).join("")}${withholdingTax ? `<tr><td colspan="2">Add: Withholding Tax 5%</td><td>${moneyWithCents(withholdingTax)}</td></tr>` : ""}${expandedWithholdingTax ? `<tr><td colspan="2">Add: Expanded Withholding Tax 1%</td><td>${moneyWithCents(expandedWithholdingTax)}</td></tr>` : ""}<tr><td colspan="2"><strong>Total</strong></td><td><strong>${money(total)}</strong></td></tr></tbody></table>`;
   }
   return `<section class="payment-request-print">${printableBrandHeader(request.cvNo)}<div class="pr-meta"><span>Client: <strong>${escapeHtml(request.employee)}</strong></span><span>Collector: <strong>${escapeHtml(request.preparedBy)}</strong></span><span>Date: <strong>${escapeHtml(request.date)}</strong></span>${metaNetAmount}</div><div class="pr-checks"><strong>Mode of Payment:</strong><span>${request.paymentType === "Cash" ? "[x]" : "[ ]"} Cash</span><span>${request.paymentType === "Check" ? "[x]" : "[ ]"} Check</span><span>${request.paymentType === "Multiple Cheques" ? "[x]" : "[ ]"} Multiple Cheques</span><span>${request.paymentType === "Bank Transfer" ? "[x]" : "[ ]"} Bank Transfer</span><span>${request.paymentType === "Debit Memo" ? "[x]" : "[ ]"} Debit Memo</span></div>${tableHtml}<p class="pr-instructions"><strong>Attach supporting official receipts, invoices, or billing statements before approval and release.</strong></p><footer><div>Prepared by:<br><strong>${escapeHtml(request.preparedBy)}</strong><br>${escapeHtml(request.preparedRole)}</div><div>Approved by:<br><strong>Maria Emma F. Llorin</strong><br>CEO</div>${paymentDetails}</footer>${printableFooter()}</section>`;
 }
@@ -5402,7 +5402,17 @@ async function runOdometerReminder(env, weekday) {
     throw new Error("ODOMETER_DISCORD_WEBHOOK_URL is not configured");
   }
   const isStart = weekday === "Mon";
-  await sendDiscordWebhookUrl(env, env.ODOMETER_DISCORD_WEBHOOK_URL, { ...odometerReminderMessage(weekday, new Date()), allowedMentions: { parse: ["everyone"] } });
+  try {
+    await sendDiscordWebhookUrl(env, env.ODOMETER_DISCORD_WEBHOOK_URL, { ...odometerReminderMessage(weekday, new Date()), allowedMentions: { parse: ["everyone"] } });
+  } catch (caught) {
+    const error = /** @type {Error & { status?: number }} */ (caught);
+    // Only retry when Discord definitely refused the post (4xx, e.g. 429 rate limit). A network
+    // error or 5xx can happen AFTER Discord already posted, and retrying then sends a second
+    // @everyone ping 15 minutes later — so treat those as done and just log them.
+    if (error.status && error.status >= 400 && error.status < 500) throw error;
+    await recordSystemLog(env, { action: "Discord odometer reminder uncertain", module: "Discord", record: `${isStart ? "Start" : "End"} of week: ${error.message} — not retried to avoid a duplicate ping` }).catch(() => null);
+    return { sent: false, uncertain: true };
+  }
   await recordSystemLog(env, { action: "Discord odometer reminder sent", module: "Discord", record: isStart ? "Start of week" : "End of week" }).catch(() => null);
   return { sent: true };
 }
@@ -5446,7 +5456,17 @@ const AUTOMATION_HEARTBEAT_MS = 2 * 60 * 1000;
 async function claimAutomationPeriod(env, jobKey, periodKey) {
   const stateKey = `automation-once-${jobKey}`;
   /** @type {Record<string, any>} */
-  const state = await monitoringState(env, stateKey).catch(() => ({}));
+  // Fail closed: if the state can't be read we can't tell whether the job already ran, and
+  // treating that as "never ran" re-sends one-shot jobs (a second Discord ping, digest, ...).
+  // Skip this tick instead; the next tick retries.
+  let state;
+  try {
+    state = await monitoringState(env, stateKey);
+  } catch (caught) {
+    const error = /** @type {Error} */ (caught);
+    console.error(JSON.stringify({ message: "Automation state unreadable, skipping tick", jobKey, periodKey, error: error.message }));
+    return null;
+  }
   if (state.lastPeriod === periodKey) return null; // already completed for this period
   // Hold an in-flight lock so two overlapping 5-minute invocations (or a retry landing while
   // the first attempt is still running) don't double-fire the job. runOncePerPeriod
@@ -5456,7 +5476,14 @@ async function claimAutomationPeriod(env, jobKey, periodKey) {
   const attemptAt = state.attemptPeriod === periodKey ? new Date(state.attemptAt || 0).getTime() : 0;
   if (attemptAt && Date.now() - attemptAt < AUTOMATION_LOCK_MS) return null;
   const claimed = { ...state, attemptPeriod: periodKey, attemptAt: new Date().toISOString() };
-  await saveMonitoringState(env, stateKey, claimed).catch(() => null);
+  // No lock saved = an overlapping tick could start a second copy, so don't run.
+  try {
+    await saveMonitoringState(env, stateKey, claimed);
+  } catch (caught) {
+    const error = /** @type {Error} */ (caught);
+    console.error(JSON.stringify({ message: "Automation lock not saved, skipping tick", jobKey, periodKey, error: error.message }));
+    return null;
+  }
   return claimed;
 }
 
@@ -5486,7 +5513,12 @@ async function runOncePerPeriod(env, jobKey, periodKey, fn) {
     // mid-run (CPU / subrequest limit) the catch below never runs, but because completion
     // is not recorded here, the in-flight lock simply goes stale and the next tick retries —
     // instead of the job being lost for the whole day/week.
-    await saveMonitoringState(env, stateKey, { lastPeriod: periodKey, completedAt: new Date().toISOString() }).catch(async (error) => {
+    // Retried: a lost completion flag makes the next tick re-run the job (e.g. a second Discord post).
+    const completion = { lastPeriod: periodKey, completedAt: new Date().toISOString() };
+    await saveMonitoringState(env, stateKey, completion)
+      .catch(() => sleep(1000).then(() => saveMonitoringState(env, stateKey, completion)))
+      .catch(() => sleep(3000).then(() => saveMonitoringState(env, stateKey, completion)))
+      .catch(async (error) => {
       // If this write is silently lost, the job re-fires next period (a digest re-sends, a
       // backup runs twice) — never swallow it, make the failure visible instead.
       console.error(JSON.stringify({ message: "Automation completion flag not persisted", jobKey, periodKey, error: error.message }));

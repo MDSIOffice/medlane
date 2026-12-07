@@ -511,7 +511,7 @@ function normalizePaymentRequestWithholding(request) {
   const base = withholdingBaseFromGross(gross);
   const withholdingTax = hasWithholding(request.withholdingTax) ? roundCurrency(base * 0.05) : 0;
   const expandedWithholdingTax = hasWithholding(request.expandedWithholdingTax) ? roundCurrency(base * 0.01) : 0;
-  return { ...request, gross, withholdingTax, expandedWithholdingTax, total: roundCurrency(Math.max(gross - withholdingTax - expandedWithholdingTax, 0)) };
+  return { ...request, gross, withholdingTax, expandedWithholdingTax, total: roundCurrency(gross + withholdingTax + expandedWithholdingTax) };
 }
 
 /** @param {Record<string, any>} payable */
