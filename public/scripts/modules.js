@@ -2126,6 +2126,26 @@ function replaceStockReceiptRecord(receipt) {
   clearPendingSaveQueueKeys(["stockReceipts"]);
 }
 
+/**
+ * The server answers 409 + the current receipt/PO when this page acted on a stale copy (someone
+ * already approved/cancelled it, or the PO moved on). Apply those copies and redraw so the row
+ * stops showing "Pending Approval" without a manual refresh. Returns true when it handled it.
+ * @param {Error & { payload?: { stale?: boolean, receipt?: StockReceipt, po?: InventoryPO | null } }} error
+ */
+function applyStaleStockReceipt(error) {
+  const payload = error?.payload;
+  if (!payload?.stale || !payload.receipt) return false;
+  replaceStockReceiptRecord(payload.receipt);
+  if (payload.po) replacePoRecord(payload.po);
+  // An approval elsewhere also posted stock; pull those inventory rows through live sync.
+  // runLiveSync lives in events-bootstrap.js (a classic script, so it's a global).
+  const liveSync = /** @type {{ runLiveSync?: () => void }} */ (/** @type {unknown} */ (globalThis)).runLiveSync;
+  if (typeof liveSync === "function") liveSync();
+  renderAll();
+  toast(error.message || "This stock receipt was already updated — the list has been refreshed.");
+  return true;
+}
+
 /** @param {any} index */
 async function approveStockReceipt(index) {
   if (!canApproveStockReceipts()) return toast("Only Superadmin or CEO can approve stock receipts.");
@@ -2133,7 +2153,7 @@ async function approveStockReceipt(index) {
   if (!receipt || receipt.status !== "Pending Approval") return toast("This stock receipt is not pending approval.");
   if (!confirm(`Approve ${receipt.id} and post it to inventory?`)) return;
   const result = /** @type {OrApiError<StockReceiptResponse>} */ (await MedlaneAPI.approveStockReceipt(receipt.id).catch((error) => ({ error })));
-  if (result.error) return toast(result.error.message || "Unable to approve this stock receipt.");
+  if (result.error) { if (applyStaleStockReceipt(result.error)) return; return toast(result.error.message || "Unable to approve this stock receipt."); }
   replaceStockReceiptRecord(result.receipt);
   if (result.po) replacePoRecord(result.po);
   (result.receipt.lines || []).forEach((/** @type {any} */ { branch, code, item, brand, lot, expiry, qty }) => {
@@ -2168,7 +2188,7 @@ async function cancelStockReceipt(index) {
   if (!ok) return;
   if (!reason) return toast("A cancellation reason is required.");
   const result = /** @type {OrApiError<StockReceiptResponse>} */ (await MedlaneAPI.cancelStockReceipt(receipt.id, reason).catch((error) => ({ error })));
-  if (result.error) return toast(result.error.message || "Unable to cancel this stock receipt.");
+  if (result.error) { if (applyStaleStockReceipt(result.error)) return; return toast(result.error.message || "Unable to cancel this stock receipt."); }
   replaceStockReceiptRecord(result.receipt);
   log("Cancelled stock receipt", "Inventory", receipt.id);
   notify("Stock Receipt", `${receipt.id} cancelled.`, "inventory", receipt.id);
@@ -3864,7 +3884,10 @@ async function saveStockSheet() {
   const lines = rows.map(({ item, branch, lot, expiry, qty }) => ({ code: item.code, branch, lot, expiry, qty }));
   if (editingStockReceiptId) {
     const result = /** @type {OrApiError<StockReceiptResponse>} */ (await MedlaneAPI.editStockReceipt(editingStockReceiptId, lines, meta).catch((error) => ({ error })));
-    if (result.error) return toast(result.error.message || "Unable to update this stock receipt.");
+    if (result.error) {
+      if (applyStaleStockReceipt(result.error)) { editingStockReceiptId = null; clearStockSheetDraft(); qs("#stock-sheet-modal")?.close(); return; }
+      return toast(result.error.message || "Unable to update this stock receipt.");
+    }
     replaceStockReceiptRecord(result.receipt);
     log("Edited stock receipt", "Inventory", `${result.receipt.id}: ${rows.length} row(s)`);
     editingStockReceiptId = null;

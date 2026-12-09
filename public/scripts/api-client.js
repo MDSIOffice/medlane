@@ -103,7 +103,7 @@ const MedlaneAPI = (() => {
   // (offline, DNS/CORS failure, connection dropped mid-request, or our own timeout below all look
   // identical). This turns that one opaque message into the closest we can tell from the client:
   // definitely offline, the request took too long, or the server just couldn't be reached at all.
-  /** @typedef {Error & {code?: string, transient?: boolean, status?: number}} ApiError */
+  /** @typedef {Error & {code?: string, transient?: boolean, status?: number, payload?: unknown}} ApiError */
   /** @param {any} error @returns {ApiError} */
   function classifyFetchFailure(error) {
     if (error?.name === "AbortError") {
@@ -202,6 +202,9 @@ const MedlaneAPI = (() => {
     if (!response.ok) {
       /** @type {ApiError} */ const error = new Error(payload?.error || `Request failed: ${response.status}`);
       error.status = response.status;
+      // Keep the body: some endpoints return the current server copy of the record alongside the
+      // error (e.g. a stock receipt someone else already approved), so the page can catch up.
+      error.payload = payload;
       throw error;
     }
     return payload;

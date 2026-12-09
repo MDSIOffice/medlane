@@ -7608,11 +7608,20 @@ export default {
         const receipt = receiptRows[0]?.data;
         if (!receipt) return json({ error: "Stock receipt not found" }, { status: 404 });
         receipt.history = receipt.history || [];
+        // The page showed this receipt as still actionable, but it (or its PO) already moved on —
+        // answer 409 with the current server copies so the page updates without a manual refresh.
+        /** @param {string} message @param {StockReceipt} latest @param {InventoryPO | null} [latestPo] */
+        const staleReceipt = async (message, latest, latestPo) => {
+          const po = latestPo !== undefined ? latestPo : latest?.poId
+            ? (await supabaseFetch(env, `/rest/v1/app_records?state_key=eq.${encodeURIComponent(stateKey)}&module_name=eq.inventoryPurchaseOrders&record_key=eq.${encodeURIComponent(latest.poId)}&select=data`))[0]?.data || null
+            : null;
+          return json({ error: message, stale: true, receipt: latest, po }, { status: 409 });
+        };
 
         if (action === "cancel") {
           requireStockReceiptApprover(profile);
           if (receipt.status === "Cancelled") return json({ ok: true, receipt });
-          if (receipt.status !== "Pending Approval") throw new Error(`Cannot cancel a stock receipt with status "${receipt.status}"`);
+          if (receipt.status !== "Pending Approval") return staleReceipt(`${receipt.id} is already ${receipt.status} — the list has been updated.`, receipt);
           const body = await request.json().catch(() => ({}));
           const reason = String(body.reason || "").trim();
           if (!reason) throw new Error("A cancellation reason is required");
@@ -7628,7 +7637,7 @@ export default {
 
         if (action === "edit") {
           requireStockReceiptApprover(profile);
-          if (receipt.status !== "Pending Approval") throw new Error(`Cannot edit a stock receipt with status "${receipt.status}"`);
+          if (receipt.status !== "Pending Approval") return staleReceipt(`${receipt.id} is already ${receipt.status} — the list has been updated.`, receipt);
           const body = await request.json().catch(() => ({}));
           const [po, itemRows] = await Promise.all([
             receipt.poId
@@ -7658,7 +7667,7 @@ export default {
             : null;
           return json({ ok: true, receipt, po });
         }
-        if (receipt.status !== "Pending Approval") throw new Error(`Cannot approve a stock receipt with status "${receipt.status}"`);
+        if (receipt.status !== "Pending Approval") return staleReceipt(`${receipt.id} is already ${receipt.status} — the list has been updated.`, receipt);
         // Posting a receipt rewrites stock rows, so it holds the same stock lock as invoice saves.
         return await withStockLock(env, stateKey, async () => {
         // Re-read the receipt now that the lock is held: two overlapping approvals both passed
@@ -7671,7 +7680,7 @@ export default {
             : null;
           return json({ ok: true, receipt: fresh, po: approvedPo });
         }
-        if (fresh.status !== "Pending Approval") throw new Error(`Cannot approve a stock receipt with status "${fresh.status}"`);
+        if (fresh.status !== "Pending Approval") return staleReceipt(`${fresh.id} is already ${fresh.status} — the list has been updated.`, fresh);
         Object.assign(receipt, fresh);
         receipt.history = receipt.history || [];
         // The PO lookup and the inventory lookup are independent reads — running them together
@@ -7686,7 +7695,7 @@ export default {
         ]);
         if (receipt.poId) {
           if (!po) return json({ error: "Purchase order not found" }, { status: 404 });
-          if (!["For Receiving", "Partially Received"].includes(po.status)) throw new Error(`Cannot approve this stock receipt: ${po.id} is no longer ready for receiving (status "${po.status}").`);
+          if (!["For Receiving", "Partially Received"].includes(po.status)) return staleReceipt(`Cannot approve this stock receipt: ${po.id} is no longer ready for receiving (status "${po.status}"). The list has been updated.`, receipt, po);
           po.history = po.history || [];
         }
         // applyReceivingLines edits these rows in place, so note the quantities first (movement log).
