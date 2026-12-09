@@ -5551,7 +5551,7 @@ function receivablesTabModel(tab) {
             extra: `<div class="ui-lines"><h4>Channels used this week</h4><div class="ui-btn-row">${channelButtons}</div></div><div class="ui-lines"><h4>Outcome</h4><div class="ui-btn-row">${outcomeButtons}</div></div>`,
             note: { text: "Follow-ups are weekly: pick the channels you used, then the outcome. Each outcome is saved to the follow-up history.", tone: "slate" },
             actions: [
-              ...(entry ? uiAdoptActions(`<button data-make-payment-request="${escapeHtml(oldest(entry)?.doc || "")}">Record collection</button><button data-create-soa="${escapeHtml(client)}">Statement</button>`).buttons : []),
+              ...(entry ? uiAdoptActions(`<button data-record-client-collection="${escapeHtml(client)}">Record collection</button><button data-create-soa="${escapeHtml(client)}">Statement</button>`).buttons : []),
               uiButton("Follow-up history", { "data-receivables-followup-history": "" }),
             ],
           };
@@ -5613,7 +5613,7 @@ function receivablesTabModel(tab) {
           lines: invoiceLines(entry),
           total: { label: "Total due", value: peso.format(entry.total) },
           note: { text: "Post-dated checks already on hand aren't billed again on the statement.", tone: "slate" },
-          actions: uiAdoptActions(`<button data-create-soa="${escapeHtml(entry.client)}">Preview / print statement</button><button data-make-payment-request="${escapeHtml(first?.doc || "")}">Record collection</button><button data-client-invoices="${escapeHtml(entry.client)}">View invoices</button>`).buttons,
+          actions: uiAdoptActions(`<button data-create-soa="${escapeHtml(entry.client)}">Preview / print statement</button><button data-record-client-collection="${escapeHtml(entry.client)}">Record collection</button><button data-client-invoices="${escapeHtml(entry.client)}">View invoices</button>`).buttons,
         }),
       };
     });
@@ -5683,7 +5683,7 @@ function receivablesTabModel(tab) {
             : entry.risk === "escalate" ? { text: "Has balances 61–90 days past due. Escalate before it goes over 90 days.", tone: "orange" }
             : entry.risk === "risk" ? { text: "Has balances more than 90 days past due.", tone: "red" } : undefined,
           actions: [
-            ...uiAdoptActions(`<button data-make-payment-request="${escapeHtml(first?.doc || "")}">Record collection</button><button data-create-soa="${escapeHtml(entry.client)}">Send statement</button><button data-receivables-log-followup="${escapeHtml(entry.client)}">Log follow-up</button><button data-client-invoices="${escapeHtml(entry.client)}">View invoices</button>`).buttons,
+            ...uiAdoptActions(`<button data-record-client-collection="${escapeHtml(entry.client)}">Record collection</button><button data-create-soa="${escapeHtml(entry.client)}">Send statement</button><button data-receivables-log-followup="${escapeHtml(entry.client)}">Log follow-up</button><button data-client-invoices="${escapeHtml(entry.client)}">View invoices</button>`).buttons,
           ],
         };
       },
@@ -6357,6 +6357,22 @@ function openCollectionHistoryModal(saleId) {
   const request = saleLinkedPaymentRequests(sale).slice(-1)[0];
   if (!request) return toast("No collection recorded for this invoice yet.");
   openModal("paymentRequest", { record: request, readOnly: true });
+}
+
+/**
+ * "Record collection" from a client in Receivables: the normal collection form with the client
+ * already filled in, so the person picks which of that client's open invoices it pays (the
+ * per-invoice buttons use openPaymentRequestForInvoice, which locks the form to one invoice).
+ * @param {string} clientName
+ */
+function openPaymentRequestForClient(clientName) {
+  openModal("paymentRequest");
+  const client = qs("#employee");
+  if (!client || !clientName) return;
+  client.value = clientName;
+  refreshPaymentRequestInvoiceRowOptions();
+  syncPaymentRequestDeductionDefaults();
+  syncPaymentRequestTotal();
 }
 
 /** @param {string} documentNo */

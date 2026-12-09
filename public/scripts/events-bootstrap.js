@@ -538,6 +538,8 @@ document.body.addEventListener("click", (event) => {
   if (restoreBackupKey) return restoreBackupFromRef({ key: restoreBackupKey.dataset.restoreBackupKey, created: restoreBackupKey.dataset.restoreBackupCreated, records: restoreBackupKey.dataset.restoreBackupRecords, size: restoreBackupKey.dataset.restoreBackupSize, source: restoreBackupKey.dataset.restoreBackupSource });
   const confirmPayment = closestEl(event.target, "[data-confirm-payment]");
   if (confirmPayment) { const [type, id, method] = /** @type {string} */ (confirmPayment.dataset.confirmPayment).split(":"); return confirmFinancialPayment(type, id, method); }
+  const clientCollection = closestEl(event.target, "[data-record-client-collection]");
+  if (clientCollection) return openPaymentRequestForClient(/** @type {string} */ (clientCollection.dataset.recordClientCollection));
   const makePaymentRequest = closestEl(event.target, "[data-make-payment-request]");
   if (makePaymentRequest) return openPaymentRequestForInvoice(/** @type {string} */ (makePaymentRequest.dataset.makePaymentRequest));
   const collectionRedeposit = closestEl(event.target, "[data-collection-redeposit]");
