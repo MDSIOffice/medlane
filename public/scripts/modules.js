@@ -6716,7 +6716,8 @@ function paymentRequestLineTemplate(line = {}) {
   const ewtDefault = line.expandedWithholdingTax != null ? line.expandedWithholdingTax : Boolean(payee?.expandedWithholdingTax);
   const rowId = `pr-row-${++paymentRequestRowUid}`;
   const amountDue = line.amountDue != null ? line.amountDue : paymentRequestRowBalance(clientName, line.invoice || "");
-  const amountPaid = line.amount != null ? line.amount : amountDue;
+  // Amount Paid starts empty: the person types what was actually collected (a saved line keeps its amount).
+  const amountPaid = line.amount != null ? line.amount : 0;
   const balance = Math.max(amountDue - amountPaid, 0);
   return `<div class="payment-request-line-row payment-request-invoice-row"><div class="field"><label>Invoice</label><input class="payment-request-invoice-input" name="${rowId}" list="${rowId}-options" autocomplete="off" value="${escapeHtml(line.invoice || "")}" placeholder="Type or pick invoice" /><datalist id="${rowId}-options">${paymentRequestInvoiceDatalistOptions(clientName)}</datalist></div><div class="field"><label>Amount Due</label><input class="payment-request-amount-due" readonly value="${amountDue ? amountDue.toFixed(2) : "0.00"}" /></div><div class="field"><label>Amount Paid</label><input class="payment-request-amount" type="number" min="0" step="0.01" value="${amountPaid || ""}" /></div><div class="field"><label>Balance</label><input class="payment-request-balance" readonly value="${balance.toFixed(2)}" /></div><div class="payment-request-row-withholding"><label class="ios-check-row compact-doc-check"><input class="payment-request-row-wtax" type="checkbox" ${wtaxDefault ? "checked" : ""} /><span></span><strong>WTax 5%</strong></label><label class="ios-check-row compact-doc-check"><input class="payment-request-row-ewt" type="checkbox" ${ewtDefault ? "checked" : ""} /><span></span><strong>EWT 1%</strong></label></div><button class="icon-button danger-button remove-payment-request-line" type="button" aria-label="Remove item">Remove</button></div>`;
 }
@@ -6729,7 +6730,7 @@ function syncPaymentRequestRowDerived(row, { invoiceChanged = false } = {}) {
   const amountDueInput = qsIn(row, ".payment-request-amount-due");
   if (amountDueInput) amountDueInput.value = amountDue.toFixed(2);
   const amountInput = qsIn(row, ".payment-request-amount");
-  if (invoiceChanged && amountInput) amountInput.value = amountDue || "";
+  // Picking an invoice no longer copies its Amount Due into Amount Paid — that stays for the person to enter.
   const withholdingTax = Boolean(qsIn(row, ".payment-request-row-wtax")?.checked);
   const expandedWithholdingTax = Boolean(qsIn(row, ".payment-request-row-ewt")?.checked);
   const deductions = paymentRequestRowDeductions({ amountDue, amount: 0, withholdingTax, expandedWithholdingTax });
