@@ -287,8 +287,10 @@ async function submitModal(event) {
       gross = items.reduce((sum, item) => sum + item.amount, 0);
       withholdingTax = items.reduce((sum, item) => sum + paymentRequestRowDeductions(item).withholdingTax, 0);
       expandedWithholdingTax = items.reduce((sum, item) => sum + paymentRequestRowDeductions(item).expandedWithholdingTax, 0);
-      // Withholding adds up: total = cash (gross, which must fit the Net Amount) + WTax/EWT.
-      total = roundMoney(items.reduce((sum, item) => sum + Number(item.netAmount || 0), 0));
+      // "total" must tally with the entered Net Amount (cash) — item.netAmount is the
+      // per-invoice AR-settlement value (cash + withholding credit) used on approval, not the
+      // cash total this voucher/deposit itself represents.
+      total = gross;
     }
     if (total <= 0) return toast("Payment request total must be greater than zero.");
     if (values.paymentType === "Multiple Cheques") {
@@ -301,7 +303,7 @@ async function submitModal(event) {
     if (invoiceIds.length && linkedSales.length !== invoiceIds.length) return toast("One or more selected invoices could not be found.");
     if (linkedSales.length) {
       const combinedBalance = linkedSales.reduce((sum, sale) => sum + Math.max(Number(sale.net || 0) - Number(sale.paid || 0), 0), 0);
-      if (roundMoney(gross) - roundMoney(combinedBalance) > 0.01) return toast(`Amount paid (${peso.format(gross)}) exceeds the combined balance of the selected invoice(s) (${peso.format(combinedBalance)}).`);
+      if (total > combinedBalance) return toast(`Total (${peso.format(total)}) exceeds the combined balance of the selected invoice(s) (${peso.format(combinedBalance)}).`);
     }
     const isCollection = linkedSales.length > 0;
     const nowStamp = new Date().toLocaleString("en-US", { month: "short", day: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit", timeZone: "Asia/Manila" });
@@ -1398,6 +1400,7 @@ qs("#modal-fields").addEventListener("click", (event) => {
   if (closestEl(event.target, "#add-payment-request-line")) {
     const lineHtml = ["payable", "replenishment"].includes(modalType) ? financialLineTemplate({}, { vendor: modalType !== "payable", classification: modalType === "replenishment" }) : paymentRequestLineTemplate();
     qs("#payment-request-line-list").insertAdjacentHTML("beforeend", lineHtml);
+    if (modalType === "paymentRequest") refreshPaymentRequestInvoiceExclusions();
     syncPaymentRequestTotal();
     syncFinancialRequestTotal();
   }
@@ -1410,6 +1413,7 @@ qs("#modal-fields").addEventListener("click", (event) => {
   const paymentRequestRemove = closestEl(event.target, ".remove-payment-request-line");
   if (paymentRequestRemove && qsa(".payment-request-line-row").length > 1) {
     closestEl(paymentRequestRemove, ".payment-request-line-row").remove();
+    if (modalType === "paymentRequest") refreshPaymentRequestInvoiceExclusions();
     syncPaymentRequestTotal();
     syncFinancialRequestTotal();
   }
@@ -1431,7 +1435,10 @@ qs("#modal-fields").addEventListener("input", (event) => {
     const digits = /** @type {AnyEl} */ (event.target).value.replace(/\D/g, "").slice(0, 12);
     /** @type {AnyEl} */ (event.target).value = digits.replace(/(\d{3})(?=\d)/g, "$1-");
   }
-  if (modalType === "paymentRequest" && /** @type {AnyEl} */ (event.target).classList.contains("payment-request-invoice-input")) syncPaymentRequestRowDerived(closestEl(event.target, ".payment-request-invoice-row"), { invoiceChanged: true });
+  if (modalType === "paymentRequest" && /** @type {AnyEl} */ (event.target).classList.contains("payment-request-invoice-input")) {
+    syncPaymentRequestRowDerived(closestEl(event.target, ".payment-request-invoice-row"), { invoiceChanged: true });
+    refreshPaymentRequestInvoiceExclusions();
+  }
   if (modalType === "paymentRequest" && /** @type {AnyEl} */ (event.target).classList.contains("payment-request-amount") && closestEl(event.target, ".payment-request-invoice-row")) syncPaymentRequestRowDerived(closestEl(event.target, ".payment-request-invoice-row"));
   if (modalType === "paymentRequest" && (closestEl(event.target, ".payment-request-line-row") || ["netAmount", "single-amount"].includes(/** @type {AnyEl} */ (event.target).id))) syncPaymentRequestTotal();
   if (["payable", "replenishment"].includes(modalType) && closestEl(event.target, ".payment-request-line-row")) syncFinancialRequestTotal();
@@ -1483,6 +1490,11 @@ qs("#modal-fields").addEventListener("change", (event) => {
   if (["withholdingTax", "expandedWithholdingTax"].includes(/** @type {AnyEl} */ (event.target).id) && modalType === "paymentRequest") syncPaymentRequestTotal();
   if (modalType === "paymentRequest" && (/** @type {AnyEl} */ (event.target).classList.contains("payment-request-invoice-input") || /** @type {AnyEl} */ (event.target).classList.contains("payment-request-row-wtax") || /** @type {AnyEl} */ (event.target).classList.contains("payment-request-row-ewt"))) {
     if (/** @type {AnyEl} */ (event.target).classList.contains("payment-request-row-wtax") || /** @type {AnyEl} */ (event.target).classList.contains("payment-request-row-ewt")) syncPaymentRequestRowDerived(closestEl(event.target, ".payment-request-invoice-row"));
+    // A picked/typed invoice another row already has is cleared, then every row's list is refreshed.
+    if (/** @type {AnyEl} */ (event.target).classList.contains("payment-request-invoice-input")) {
+      if (rejectDuplicatePaymentRequestInvoice(/** @type {HTMLInputElement} */ (event.target))) syncPaymentRequestRowDerived(closestEl(event.target, ".payment-request-invoice-row"));
+      refreshPaymentRequestInvoiceExclusions();
+    }
     syncPaymentRequestTotal();
   }
   if (/** @type {AnyEl} */ (event.target).id === "inventory-po-receive-picker") fillStockSheetFromInventoryPo(/** @type {AnyEl} */ (event.target).value);

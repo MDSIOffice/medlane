@@ -1095,13 +1095,38 @@ function openInvoicesForPaymentRequest(clientName = "") {
 }
 
 function refreshPaymentRequestInvoiceRowOptions() {
-  const clientName = qs("#employee")?.value.trim() || "";
-  qsa(".payment-request-invoice-row").forEach((row) => {
-    const datalist = qsIn(row, "datalist");
-    if (datalist) datalist.innerHTML = paymentRequestInvoiceDatalistOptions(clientName);
-    syncPaymentRequestRowDerived(row);
-  });
+  qsa(".payment-request-invoice-row").forEach((row) => syncPaymentRequestRowDerived(row));
+  refreshPaymentRequestInvoiceExclusions();
   syncPaymentRequestTotal();
+}
+
+/**
+ * Each invoice can be paid by only one row of a collection: a row's picker leaves out the
+ * invoices already chosen in the other rows, so they can't be picked twice. Call after any row's
+ * invoice changes, a row is added or removed, or the client changes.
+ */
+function refreshPaymentRequestInvoiceExclusions() {
+  const clientName = qs("#employee")?.value.trim() || "";
+  const rows = qsa(".payment-request-invoice-row");
+  const chosen = rows.map((row) => qsIn(row, ".payment-request-invoice-input")?.value.trim() || "");
+  rows.forEach((row, index) => {
+    const datalist = qsIn(row, "datalist");
+    if (datalist) datalist.innerHTML = paymentRequestInvoiceDatalistOptions(clientName, chosen.filter((invoice, other) => invoice && other !== index));
+  });
+}
+
+/**
+ * A typed/picked invoice that another row already has: clear it and say so.
+ * @param {HTMLInputElement | null} input
+ */
+function rejectDuplicatePaymentRequestInvoice(input) {
+  const value = input?.value.trim() || "";
+  if (!input || !value) return false;
+  const taken = qsa(".payment-request-invoice-input").some((other) => other !== input && /** @type {HTMLInputElement} */ (other).value.trim() === value);
+  if (!taken) return false;
+  input.value = "";
+  toast(`${value} is already in another row — each invoice can only be paid once per collection.`);
+  return true;
 }
 
 function collectPaymentRequestInvoices() {
@@ -6697,9 +6722,9 @@ function nextCvNumber(year = cvYear()) {
   return `CV${String(next).padStart(6, "0")}`;
 }
 const paymentRequestInstructions = "INSTRUCTIONS : This form must be accomplished in duplicate. All supporting documents must be attached with receipts issued to Medlane Diagnostics Solutions Inc. Incomplete information will delay processing of this payment request or no attached receipts will not receive any payment.";
-/** @param {string} clientName */
-function paymentRequestInvoiceDatalistOptions(clientName) {
-  return openInvoicesForPaymentRequest(clientName).map((sale) => `<option value="${escapeHtml(sale.documentNo || sale.id)}"></option>`).join("");
+/** @param {string} clientName @param {string[]} [exclude] invoices already chosen in other rows */
+function paymentRequestInvoiceDatalistOptions(clientName, exclude = []) {
+  return openInvoicesForPaymentRequest(clientName).filter((sale) => !exclude.includes(sale.documentNo || sale.id)).map((sale) => `<option value="${escapeHtml(sale.documentNo || sale.id)}"></option>`).join("");
 }
 
 /** @param {string} clientName @param {string} invoice */
@@ -12699,7 +12724,10 @@ function openModal(type, edit = null) {
     syncFinancialRequestTotal();
     if (!edit) qs("#date").value = fmtDate(today);
   }
-  if (type === "paymentRequest") qs("#modal-fields").insertAdjacentHTML("beforeend", renderPaymentRequestEditor(edit?.record?.items || [{}], edit?.preselectInvoice || null));
+  if (type === "paymentRequest") {
+    qs("#modal-fields").insertAdjacentHTML("beforeend", renderPaymentRequestEditor(edit?.record?.items || [{}], edit?.preselectInvoice || null));
+    refreshPaymentRequestInvoiceExclusions();
+  }
   if (type === "payable") togglePayableFields();
   if (["productIssue", "instrumentalServiceReport"].includes(type) && !edit) {
     qs("#id").value = nextProductIssueId(type);
