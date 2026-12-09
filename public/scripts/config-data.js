@@ -25,7 +25,8 @@ function normalizeUom(value) {
   if (uomOptions.includes(key)) return key;
   return uomAliases[key] || text;
 }
-const supplierClassificationOptions = ["ACCOMMODATION", "BIDDING", "FREIGHT FEE", "FUEL", "GOVERNMENT BENEFITS", "IMPORTATION", "INSURANCE", "LEGAL AND PROFESSIONAL FEES", "LICENSES AND PERMIT", "LOCAL PURCHASES", "OFFICE EXPENSE", "OFFICE SUPPLIES", "OTHERS - INSURANCE", "PARKING FEE", "PER DIEM", "PETTY CASH", "REPAIR AND MAINTENANCE", "REPRESENTATION", "SPONSORSHIP", "TOLL FEE", "TRANSPORTATION", "UTILITIES", "WAREHOUSE EXPENSE"];
+// Payables classifications (a payable is classified by its vendor's supplier classification).
+const supplierClassificationOptions = ["GOVERNMENT SERVICE", "INSURANCE", "LOCAL GOODS SUPPLIER", "MANUFACTURER", "UTILITIES", "REPAIR & MAINTENANCE", "TRANSPORTATION & LOGISTICS", "IMPORTATION", "ACCOMMODATION", "REPRESENTATION", "REPLENISHMENT", "REBATES", "FUEL", "SPONSORSHIP", "LEGAL AND PROFESSIONAL"];
 const productClassificationOptions = ["Accessories", "Consumables", "Equipment", "Reagents and Diagnostic kit", "Spare parts", "Supplies", "Tools"];
 const requiredSecurityApprovals = ["Discount approval", "Credit-limit override", "Cancelled invoice replacement", "Cheque collection review", "Stock transfer receiving"];
 const requiredClientDocs = ["Mayor's Permit", "2303", "SEC or DTI", "FDALTO", "GAIA"];

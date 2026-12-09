@@ -6755,7 +6755,12 @@ function paymentRequestNetAmountExceeded(rows, netAmount) {
   return netAmount > 0 && rows.reduce((/** @type {number} */ sum, /** @type {any} */ row) => sum + Number(row.amount || 0), 0) > netAmount;
 }
 
-const EXPENSE_CLASSIFICATION_OPTIONS = ["Accommodation", "Advertising & Marketing", "Bidding Expenses", "Delivery Fee", "Fixed Assets", "Freight/Importation", "Per Diem"];
+const EXPENSE_CLASSIFICATION_OPTIONS = ["PER DIEM", "SERVICE", "REPAIR & MAINTENANCE", "INSURANCE", "TRANSPORTATION & LOGISTICS", "FUEL", "ACCOMMODATION", "REPRESENTATION", "REPLENISHMENT", "LEGAL AND PROFESSIONAL"];
+/** The list entry matching a typed value, ignoring case ("fuel" → "FUEL"); "" when none. @param {string} value */
+function canonicalExpenseClassification(value) {
+  const key = String(value || "").trim().toLowerCase();
+  return EXPENSE_CLASSIFICATION_OPTIONS.find((option) => option.toLowerCase() === key) || "";
+}
 
 /** @param {Record<string, any>} [line] @param {Record<string, any>} [options] */
 function financialLineTemplate(line = {}, options = {}) {
@@ -6777,10 +6782,11 @@ function renderFinancialRequestEditor(lines = [{}]) {
 /** @param {any} input */
 function enforceExpenseClassification(input) {
   const value = input.value.trim();
-  if (value && !EXPENSE_CLASSIFICATION_OPTIONS.includes(value)) {
-    toast("Select a classification from the list — custom entries aren't allowed.");
-    input.value = "";
-  }
+  if (!value) return;
+  const match = canonicalExpenseClassification(value);
+  if (match) { input.value = match; return; }
+  toast("Select a classification from the list — custom entries aren't allowed.");
+  input.value = "";
 }
 
 /** @returns {any[]} */
@@ -6794,8 +6800,7 @@ function collectFinancialLines() {
     };
     const classificationInput = qsIn(row, ".payment-request-classification");
     if (classificationInput) {
-      const value = classificationInput.value.trim();
-      line.classification = EXPENSE_CLASSIFICATION_OPTIONS.includes(value) ? value : "";
+      line.classification = canonicalExpenseClassification(classificationInput.value);
     }
     return line;
   }).filter((line) => line.vendor || line.particulars || line.amount);
