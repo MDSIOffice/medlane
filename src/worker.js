@@ -6326,14 +6326,18 @@ export default {
         if (!authResponse.ok) {
           const authError = session?.error_description || session?.msg || session?.error || "Invalid email or password";
           if (authResponse.status === 400 || authResponse.status === 401 || authResponse.status === 422) {
-            // The slot reserved by "attempt" already counts this failure.
+            // A wrong email/password. Supabase answers that with 400 "Invalid login credentials",
+            // but it's an expected outcome, not a fault: log it as info (not an error), and answer
+            // 401 with a plain message. The slot reserved by "attempt" already counts this failure.
             ctx.waitUntil(recordSignInEvent(env, request, { ok: false, email: String(email || "").trim().toLowerCase() }));
-          } else {
-            // Not a wrong password (e.g. the sign-in service is down): don't count it.
-            await loginThrottle(env, request, "release", email);
+            console.log(JSON.stringify({ message: "Sign-in rejected: wrong email or password", authError, status: authResponse.status }));
+            const unconfirmed = /not confirmed/i.test(String(authError));
+            return json({ error: unconfirmed ? "This account's email isn't confirmed yet. Check your inbox for the invite link." : "Incorrect email or password." }, { status: 401 });
           }
+          // Not a wrong password (e.g. the sign-in service is down): don't count it, and this one IS an error.
+          await loginThrottle(env, request, "release", email);
           console.error(JSON.stringify({ message: "Supabase login failed", authError, status: authResponse.status }));
-          return json({ error: authError }, { status: 401 });
+          return json({ error: "Sign-in is temporarily unavailable. Please try again in a moment." }, { status: 503 });
         }
         await loginThrottle(env, request, "reset", email);
         const user = await profileForUser(env, session.user.id, email);
