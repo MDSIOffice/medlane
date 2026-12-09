@@ -923,15 +923,11 @@ function collectionApplyPlan(request) {
   const perInvoiceItems = (request.items || []).filter((/** @type {any} */ item) => item.invoice && item.netAmount != null);
   const hasPerInvoiceAmounts = perInvoiceItems.length > 0;
   const combinedBalance = sales.reduce((sum, sale) => sum + Math.max(Number(sale.net || 0) - Number(sale.paid || 0), 0), 0);
-  // Withholding is ADDED on top of the cash collected (total = cash + WTax/EWT), so the
-  // over-balance guard checks the cash part only; the amount applied to the invoice(s) is the
-  // settlement total capped at the remaining balance.
-  const cashAmount = Number(request.gross || request.total || request.amount || 0);
-  if (roundMoney(cashAmount) - roundMoney(combinedBalance) > 0.01) return { error: `The amount ${peso.format(cashAmount)} exceeds the combined remaining balance of ${peso.format(combinedBalance)}.` };
-  const requestedAmount = Math.min(Number(request.total || request.amount || 0), combinedBalance);
+  const requestedAmount = Number(request.total || request.amount || 0);
   // Compare rounded to the centavo: combinedBalance is built from chained float subtraction/addition
   // across invoices, so a request for the "exact" balance can land a fraction of a centavo over it
   // (e.g. 3642.8600000000001) and wrongly trip a strict > comparison.
+  if (roundMoney(requestedAmount) - roundMoney(combinedBalance) > 0.01) return { error: `The amount ${peso.format(requestedAmount)} exceeds the combined remaining balance of ${peso.format(combinedBalance)}.` };
   const isFull = roundMoney(combinedBalance) - roundMoney(requestedAmount) <= 0.01;
   return { sales, perInvoiceItems, hasPerInvoiceAmounts, combinedBalance, requestedAmount, isFull };
 }
@@ -6755,7 +6751,7 @@ function paymentRequestNetAmountExceeded(rows, netAmount) {
   return netAmount > 0 && rows.reduce((/** @type {number} */ sum, /** @type {any} */ row) => sum + Number(row.amount || 0), 0) > netAmount;
 }
 
-const EXPENSE_CLASSIFICATION_OPTIONS = ["PER DIEM", "SERVICE", "REPAIR & MAINTENANCE", "INSURANCE", "TRANSPORTATION & LOGISTICS", "FUEL", "ACCOMMODATION", "REPRESENTATION", "REPLENISHMENT", "LEGAL AND PROFESSIONAL"];
+const EXPENSE_CLASSIFICATION_OPTIONS = ["PER DIEM", "SERVICE", "REPAIR & MAINTENANCE", "INSURANCE", "TRANSPORTATION & LOGISTICS", "FUEL", "ACCOMMODATION", "REPRESENTATION", "REPLENISHMENT", "LEGAL AND PROFESSIONAL", "OFFICE SUPPLIES"];
 /** The list entry matching a typed value, ignoring case ("fuel" → "FUEL"); "" when none. @param {string} value */
 function canonicalExpenseClassification(value) {
   const key = String(value || "").trim().toLowerCase();
@@ -6837,7 +6833,7 @@ function paymentRequestDeductions(gross) {
   const taxBase = withholdingTaxBase(gross);
   const withholdingTax = qs("#withholdingTax")?.checked ? roundMoney(taxBase * 0.05) : 0;
   const expandedWithholdingTax = qs("#expandedWithholdingTax")?.checked ? roundMoney(taxBase * 0.01) : 0;
-  return { withholdingTax, expandedWithholdingTax, total: roundMoney(gross + withholdingTax + expandedWithholdingTax) };
+  return { withholdingTax, expandedWithholdingTax, total: Math.max(gross - withholdingTax - expandedWithholdingTax, 0) };
 }
 
 function togglePaymentRequestChequeFields() {
@@ -6923,8 +6919,10 @@ function syncPaymentRequestTotal() {
   let grandTotal = 0;
   const blocks = rows.filter((row) => row.invoice || row.amount).map((row) => {
     const deductions = paymentRequestRowDeductions(row);
-    // Withholding adds up: Total = cash collected + WTax/EWT credit (sum of each invoice's net).
-    grandTotal += deductions.total;
+    // "Total" must tally with the Net Amount entered above (both represent cash being
+    // collected) — deductions.total is the invoice-settlement value (cash + withholding
+    // credit) used for AR-crediting on approval, not for this cash-reconciliation total.
+    grandTotal += Number(row.amount || 0);
     return `<div class="invoice-tax-summary live-preview payment-request-row-breakdown"><div class="preview-tax-label">${escapeHtml(row.invoice || "Unselected invoice")}</div><div class="invoice-meta"><span>Amount</span><strong>${peso.format(row.amount)}</strong></div><div class="invoice-meta"><span>VAT-exclusive Base</span><strong>${withholdingMoney(deductions.taxBase)}</strong></div>${deductions.withholdingTax ? `<div class="invoice-meta"><span>Withholding Tax 5%</span><strong>${withholdingMoney(deductions.withholdingTax)}</strong></div>` : ""}${deductions.expandedWithholdingTax ? `<div class="invoice-meta"><span>Expanded Withholding Tax 1%</span><strong>${withholdingMoney(deductions.expandedWithholdingTax)}</strong></div>` : ""}<div class="invoice-meta total-line"><span>Net For This Invoice</span><strong>${peso.format(deductions.total)}</strong></div></div>`;
   }).join("");
   if (qs("#total")) qs("#total").value = grandTotal.toFixed(2);
@@ -6937,7 +6935,7 @@ function syncPaymentRequestTotal() {
 function paymentRequestHtml(request) {
   const items = request.items?.length ? request.items : [{ particulars: request.particulars || "", amount: request.amount || request.total || 0 }];
   const paymentDate = request.paymentType === "Bank Transfer" ? request.transferDate : request.chequeDate;
-  return `<section class="payment-request-print">${printableBrandHeaderHtml(request.cvNo)}<div class="pr-meta"><span>Client: <strong>${escapeHtml(request.employee)}</strong></span><span>Collector: <strong>${escapeHtml(request.preparedBy)}</strong></span><span>Date: <strong>${escapeHtml(request.date)}</strong></span></div><div class="pr-checks"><strong>Mode of Payment:</strong><span>${request.paymentType === "Cash" ? "[x]" : "[ ]"} Cash</span><span>${request.paymentType === "Check" ? "[x]" : "[ ]"} Check</span><span>${request.paymentType === "Multiple Cheques" ? "[x]" : "[ ]"} Multiple Cheques</span><span>${request.paymentType === "Bank Transfer" ? "[x]" : "[ ]"} Bank Transfer</span><span>${request.paymentType === "Debit Memo" ? "[x]" : "[ ]"} Debit Memo</span></div><table><thead><tr><th>Date</th><th>Particulars</th><th>Amount</th></tr></thead><tbody>${items.map((/** @type {any} */ item, /** @type {any} */ index) => `<tr><td>${index === 0 ? escapeHtml(request.date) : ""}</td><td>${escapeHtml(item.particulars)}</td><td>${peso.format(item.amount)}</td></tr>`).join("")}${request.withholdingTax ? `<tr><td colspan="2">Add: Withholding Tax 5%</td><td>${withholdingMoney(request.withholdingTax)}</td></tr>` : ""}${request.expandedWithholdingTax ? `<tr><td colspan="2">Add: Expanded Withholding Tax 1%</td><td>${withholdingMoney(request.expandedWithholdingTax)}</td></tr>` : ""}<tr><td colspan="2"><strong>Total</strong></td><td><strong>${peso.format(request.total)}</strong></td></tr></tbody></table><p class="pr-instructions"><strong>${escapeHtml(paymentRequestInstructions)}</strong></p><footer><div>Prepared by:<br><strong>${escapeHtml(request.preparedBy)}</strong><br>${escapeHtml(request.preparedRole)}</div><div>Approved by:<br><strong>Maria Emma F. Llorin</strong><br>CEO</div><div><strong>PAYMENT DETAILS:</strong><br>Bank Name: ${escapeHtml(request.bank || "-")}<br>Account No.: ${escapeHtml(request.bankAccount || "-")}<br>${request.paymentType === "Multiple Cheques" && request.cheques?.length ? request.cheques.map((/** @type {ChequeLine} */ cheque, /** @type {number} */ index) => `Check ${index + 1}: ${escapeHtml(cheque.reference || "-")} · ${escapeHtml(cheque.chequeDate || "-")}`).join("<br>") : `Check no: ${escapeHtml(request.cheque || "-")}<br>Date: ${escapeHtml(paymentDate || "-")}`}<br>Name and Signature of approver:</div></footer>${printableFooterHtml()}</section>`;
+  return `<section class="payment-request-print">${printableBrandHeaderHtml(request.cvNo)}<div class="pr-meta"><span>Client: <strong>${escapeHtml(request.employee)}</strong></span><span>Collector: <strong>${escapeHtml(request.preparedBy)}</strong></span><span>Date: <strong>${escapeHtml(request.date)}</strong></span></div><div class="pr-checks"><strong>Mode of Payment:</strong><span>${request.paymentType === "Cash" ? "[x]" : "[ ]"} Cash</span><span>${request.paymentType === "Check" ? "[x]" : "[ ]"} Check</span><span>${request.paymentType === "Multiple Cheques" ? "[x]" : "[ ]"} Multiple Cheques</span><span>${request.paymentType === "Bank Transfer" ? "[x]" : "[ ]"} Bank Transfer</span><span>${request.paymentType === "Debit Memo" ? "[x]" : "[ ]"} Debit Memo</span></div><table><thead><tr><th>Date</th><th>Particulars</th><th>Amount</th></tr></thead><tbody>${items.map((/** @type {any} */ item, /** @type {any} */ index) => `<tr><td>${index === 0 ? escapeHtml(request.date) : ""}</td><td>${escapeHtml(item.particulars)}</td><td>${peso.format(item.amount)}</td></tr>`).join("")}${request.withholdingTax ? `<tr><td colspan="2">Less: Withholding Tax 5%</td><td>${withholdingMoney(request.withholdingTax)}</td></tr>` : ""}${request.expandedWithholdingTax ? `<tr><td colspan="2">Less: Expanded Withholding Tax 1%</td><td>${withholdingMoney(request.expandedWithholdingTax)}</td></tr>` : ""}<tr><td colspan="2"><strong>Total</strong></td><td><strong>${peso.format(request.total)}</strong></td></tr></tbody></table><p class="pr-instructions"><strong>${escapeHtml(paymentRequestInstructions)}</strong></p><footer><div>Prepared by:<br><strong>${escapeHtml(request.preparedBy)}</strong><br>${escapeHtml(request.preparedRole)}</div><div>Approved by:<br><strong>Maria Emma F. Llorin</strong><br>CEO</div><div><strong>PAYMENT DETAILS:</strong><br>Bank Name: ${escapeHtml(request.bank || "-")}<br>Account No.: ${escapeHtml(request.bankAccount || "-")}<br>${request.paymentType === "Multiple Cheques" && request.cheques?.length ? request.cheques.map((/** @type {ChequeLine} */ cheque, /** @type {number} */ index) => `Check ${index + 1}: ${escapeHtml(cheque.reference || "-")} · ${escapeHtml(cheque.chequeDate || "-")}`).join("<br>") : `Check no: ${escapeHtml(request.cheque || "-")}<br>Date: ${escapeHtml(paymentDate || "-")}`}<br>Name and Signature of approver:</div></footer>${printableFooterHtml()}</section>`;
 }
 /** @param {any} identifier */
 async function previewPaymentRequest(identifier) {
