@@ -2085,10 +2085,23 @@ async function applyNoticeFanOut(env, plan) {
       body: JSON.stringify(plan.inserts.slice(index, index + 500)),
     });
   }
+  // A reworded alert changes the same way for everyone who has it: one request per change, not per
+  // person, so a busy cron tick stays within Cloudflare's subrequest limit.
+  /** @type {Map<string, { noticeId: string, body: string, userIds: string[] }>} */
+  const changes = new Map();
   for (const update of plan.updates) {
-    await supabaseFetch(env, `/rest/v1/user_notifications?user_id=eq.${encodeURIComponent(update.user_id)}&notice_id=eq.${encodeURIComponent(update.notice_id)}`, {
-      method: "PATCH", headers: { prefer: "return=minimal" }, body: JSON.stringify(update.patch),
-    });
+    const body = JSON.stringify(update.patch);
+    const key = `${update.notice_id}|${body}`;
+    const change = changes.get(key);
+    if (change) change.userIds.push(update.user_id);
+    else changes.set(key, { noticeId: update.notice_id, body, userIds: [update.user_id] });
+  }
+  for (const { noticeId, body, userIds } of changes.values()) {
+    for (let index = 0; index < userIds.length; index += 100) {
+      await supabaseFetch(env, `/rest/v1/user_notifications?user_id=in.${encodeURIComponent(postgrestIn(userIds.slice(index, index + 100)))}&notice_id=eq.${encodeURIComponent(noticeId)}`, {
+        method: "PATCH", headers: { prefer: "return=minimal" }, body,
+      });
+    }
   }
   return { inserted: plan.inserts.length, updated: plan.updates.length };
 }
@@ -2157,6 +2170,29 @@ const ACTIVITY_BACKFILL_KEY = "activity-backfill";
 /** Per-isolate: whether the one-time copy has finished (so Audit Logs can read activity_log). */
 let activityBackfillDoneAt = 0;
 let activityBackfillCheckedAt = 0;
+/** Per-isolate: when the missing-table warning was last logged (at most hourly). */
+let activityMissingWarnedAt = 0;
+
+/** Whether this error means the 2026-11-18 activity-log migration hasn't run. Warns at most hourly. @param {unknown} error */
+function activityLogMissing(error) {
+  const text = error instanceof Error ? error.message : "";
+  if (!/activity_log/.test(text) || !/schema cache|does not exist/i.test(text)) return false;
+  if (Date.now() - activityMissingWarnedAt >= 60 * 60 * 1000) {
+    activityMissingWarnedAt = Date.now();
+    console.warn(JSON.stringify({ message: "activity_log isn't set up: run docs/migrations/2026-11-18-activity-log.sql" }));
+  }
+  return true;
+}
+
+/** One cheap read, so the cron doesn't load every audit entry just to find there's nowhere to copy it. @param {WorkerEnv} env */
+async function activityLogTableExists(env) {
+  try {
+    await supabaseFetch(env, "/rest/v1/activity_log?select=id&limit=1");
+    return true;
+  } catch (error) {
+    return !activityLogMissing(error);
+  }
+}
 
 /** The audit rows in an app_records write, if any. @param {string} path @param {any} init */
 function auditRowsInWrite(path, init) {
@@ -2203,7 +2239,7 @@ async function mirrorAuditRows(env, sources) {
     await appendActivityRows(env, rows);
   } catch (/** @type {any} */ error) {
     // Before the 2026-11-18 migration the table doesn't exist; the one-time copy catches up later.
-    console.warn(JSON.stringify({ message: "activity_log append skipped", error: error?.message }));
+    if (!activityLogMissing(error)) console.warn(JSON.stringify({ message: "activity_log append skipped", error: error?.message }));
   }
 }
 
@@ -5616,14 +5652,16 @@ async function runFiveMinuteScheduledTasks(event, env) {
     // ticks :00 :10 :20 :30 :40 :50 → digest lane; ticks :05 :15 :25 :35 :45 :55 → backup lane
     tasks.push(runNextPendingAutomationJob(env, Number(scheduled.minute) % 10 === 0 ? digestJobs : backupJobs));
   }
-  // One-time copy of older audit entries into activity_log; retried each tick until the
-  // migration has run and the copy succeeds, then never again.
-  if (!(await activityLogReady(env))) tasks.push(runOncePerPeriod(env, "activity-backfill", "v1", () => runActivityBackfill(env)).catch((error) => console.error(JSON.stringify({ message: "Activity backfill failed", error: error.message }))));
-  // Notifications: standing alerts generated and fanned out every 15 minutes (off the :00/:15/:30/:45
-  // board-monitor ticks and out of the 18:00 digest hour), emails sent every tick (one per person,
+  // Alert generation ticks: off the :00/:15/:30/:45 board-monitor ticks, out of the 18:00 digest hour.
+  const generatesNotices = !inDigestHour && ["10", "25", "40", "55"].includes(scheduled.minute);
+  // One-time copy of older audit entries into activity_log; retried until the migration has run and
+  // the copy succeeds, then never again. It reads every audit entry, so it stays off the alert ticks
+  // (both share one invocation's subrequest budget).
+  if (!generatesNotices && !(await activityLogReady(env)) && (await activityLogTableExists(env))) tasks.push(runOncePerPeriod(env, "activity-backfill", "v1", () => runActivityBackfill(env)).catch((error) => console.error(JSON.stringify({ message: "Activity backfill failed", error: error.message }))));
+  // Notifications: standing alerts generated and fanned out every 15 minutes, emails sent every tick (one per person,
   // quiet hours respected), the 07:00 daily summary, and the 90-day archive pruned at 03:20.
   tasks.push(runNotificationEmails(env).catch((error) => console.error(JSON.stringify({ message: "Notification emails failed", error: error.message }))));
-  if (!inDigestHour && ["10", "25", "40", "55"].includes(scheduled.minute)) {
+  if (generatesNotices) {
     tasks.push(runNotificationGeneration(env).catch((error) => console.error(JSON.stringify({ message: "Notification generation failed", error: error.message }))));
   }
   if (scheduled.hour === "07" && ["00", "15", "30", "45"].includes(scheduled.minute)) {
@@ -8436,7 +8474,8 @@ export default {
 
       return env.ASSETS.fetch(request);
     } catch (/** @type {any} */ error) {
-      console.error(JSON.stringify({ message: error.message, path: url.pathname }));
+      // The 12-hour sign-out is normal (the client sends the person to the login page), not a fault.
+      if (error.message !== "SESSION_EXPIRED_12H") console.error(JSON.stringify({ message: error.message, path: url.pathname }));
       const status = /Authentication required|Invalid or expired|Invalid app session|SESSION_REVOKED|SESSION_EXPIRED_12H/.test(error.message) ? 401 : /No Medlane profile|permission|^Only |cannot approve/.test(error.message) ? 403 : /can no longer be edited|already in use|Duplicate/.test(error.message) ? 409 : /^Invoice [^:]+: |^Calendar event|calendar events as yourself|^Stock changed:|^Unknown purchase order status|must start as Pending Approval/.test(error.message) ? 422 : /^Recon conflict/.test(error.message) ? 409 : /^Recon: /.test(error.message) ? 422 : /^Stock is busy/.test(error.message) ? 503 : /MEMO_NOT_FOUND/.test(error.message) ? 404 : /APP_STATE_CONFLICT/.test(error.message) ? 409 : /STORAGE_LIMIT_REACHED/.test(error.message) ? 409 : 500;
       return json({ error: error.message || "Server error" }, { status });
     }
