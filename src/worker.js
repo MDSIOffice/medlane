@@ -1230,22 +1230,20 @@ function inviteEmailHtml({ fullName, email, role, actionLink, origin }) {
 }
 
 /** @param {any} env @param {{ action: string, module: string, record: any, extra?: any }} entry */
-async function recordSystemLog(env, { action, module, record, extra }) {
+async function recordSystemLog(env, entry) {
+  await recordSystemLogs(env, [entry]);
+}
+
+/** Several system log entries in one request. @param {WorkerEnv} env @param {{ action: string, module: string, record?: unknown, extra?: Record<string, unknown> }[]} entries */
+async function recordSystemLogs(env, entries) {
+  if (!entries.length) return;
   const stateKey = appStateKey(env);
-  const entry = {
-    date: new Date().toLocaleString("en-US", { month: "short", day: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit", timeZone: "Asia/Manila" }),
-    user: "System",
-    role: "System",
-    action,
-    module,
-    record: record || "",
-    ...(extra && typeof extra === "object" ? extra : {}),
-  };
-  await supabaseFetch(env, "/rest/v1/app_records", {
-    method: "POST",
-    headers: { prefer: "return=minimal" },
-    body: JSON.stringify([{ state_key: stateKey, module_name: "logs", record_key: `logs-${crypto.randomUUID()}`, data: entry, updated_by: null }]),
-  }).catch(() => null);
+  const date = new Date().toLocaleString("en-US", { month: "short", day: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit", timeZone: "Asia/Manila" });
+  const rows = entries.map(({ action, module, record, extra }) => ({
+    state_key: stateKey, module_name: "logs", record_key: `logs-${crypto.randomUUID()}`, updated_by: null,
+    data: { date, user: "System", role: "System", action, module, record: record || "", ...(extra && typeof extra === "object" ? extra : {}) },
+  }));
+  await supabaseFetch(env, "/rest/v1/app_records", { method: "POST", headers: { prefer: "return=minimal" }, body: JSON.stringify(rows) }).catch(() => null);
 }
 
 // Resend's API caps at 10 requests/second and answers a burst with HTTP 429
@@ -1268,13 +1266,13 @@ function paceResend() {
   return next;
 }
 
-/** @param {WorkerEnv} env @param {any} body */
-async function resendEmailRequest(env, body) {
+/** @param {WorkerEnv} env @param {unknown} body @param {{ path?: string, headers?: Record<string, string> }} [options] */
+async function resendEmailRequest(env, body, { path = "/emails", headers = {} } = {}) {
   for (let attempt = 0; ; attempt++) {
     await paceResend();
-    const response = await fetch("https://api.resend.com/emails", {
+    const response = await fetch(`https://api.resend.com${path}`, {
       method: "POST",
-      headers: { authorization: `Bearer ${env.RESEND_API_KEY}`, "content-type": "application/json" },
+      headers: { authorization: `Bearer ${env.RESEND_API_KEY}`, "content-type": "application/json", ...headers },
       body: JSON.stringify(body),
     });
     if (response.status !== 429 || attempt >= 5) return response;
@@ -1301,6 +1299,39 @@ async function sendResendEmail(env, { to, subject, html, digestMessageId = null 
   }
   await recordSystemLog(env, { action: "Email sent", module: "Email", record: `${to} — ${subject}`, extra });
   return { sent: true, provider: "resend", id: payload?.id || null };
+}
+
+/**
+ * Sends many emails in one Resend request (up to 100 each), so a job that mails everyone stays
+ * within Cloudflare's subrequest limit. Permissive: one bad address doesn't block the others.
+ * `onSent` runs right after each accepted request, before anything else can fail: save what was
+ * delivered there so a retry can't email the same people again. Throws if a request is refused.
+ * @typedef {{ to: string, subject: string, html: string, digestMessageId?: string | null }} BatchEmail
+ * @param {WorkerEnv} env @param {BatchEmail[]} messages @param {(sent: BatchEmail[]) => Promise<void>} [onSent]
+ */
+async function sendResendBatch(env, messages, onSent) {
+  let sent = 0;
+  for (let index = 0; index < messages.length; index += 100) {
+    const chunk = messages.slice(index, index + 100);
+    /** @param {string} action @param {BatchEmail} message @param {string} [note] */
+    const logEntry = (action, message, note = "") => ({ action, module: "Email", record: `${message.to} — ${message.subject}${note}`, extra: message.digestMessageId ? { digestMessageId: message.digestMessageId } : undefined });
+    if (!env.RESEND_API_KEY) {
+      await onSent?.(chunk); // nothing to retry: same as sendResendEmail, which only logs the skip
+      await recordSystemLogs(env, chunk.map((message) => logEntry("Email skipped", message, " (RESEND_API_KEY not configured)")));
+      continue;
+    }
+    const body = chunk.map(({ to, subject, html }) => ({ from: resendFrom(env), to: [to], subject, html }));
+    const response = await resendEmailRequest(env, body, { path: "/emails/batch", headers: { "x-batch-validation": "permissive" } });
+    const payload = await response.json().catch(() => null);
+    if (!response.ok) throw new Error(payload?.message || payload?.error || `Resend failed: ${response.status}`);
+    /** @type {Map<number, string>} */
+    const rejected = new Map((Array.isArray(payload?.errors) ? payload.errors : []).map((/** @type {{ index: number, message?: string }} */ item) => [Number(item.index), String(item.message || "rejected")]));
+    const delivered = chunk.filter((_, i) => !rejected.has(i));
+    sent += delivered.length;
+    await onSent?.(delivered);
+    await recordSystemLogs(env, chunk.map((message, i) => (rejected.has(i) ? logEntry("Email failed", message, `: ${rejected.get(i)}`) : logEntry("Email sent", message))));
+  }
+  return { sent };
 }
 
 // Stashes the exact rendered HTML of a digest email in R2 so the app's Audit Logs detail
@@ -2303,16 +2334,22 @@ function groupRowsByUser(rows) {
   return [...map.entries()];
 }
 
+/** People emailed per cron tick (about 4 requests each); anyone left gets theirs on the next tick. */
+const NOTICE_EMAILS_PER_TICK = 5;
+
 /** Cron, every 5 minutes: email what's due — one email per person, quiet hours respected. @param {WorkerEnv} env */
 async function runNotificationEmails(env) {
   const due = await supabaseFetchAll(env, `/rest/v1/user_notifications?email_status=in.(pending,held)&select=${NOTICE_COLUMNS}&order=created_at.asc`);
   if (!due.length) return { sent: 0 };
   const users = new Map((await allNoticeUsers(env)).map((user) => [user.id, user]));
   let sent = 0;
+  let handled = 0;
   for (const [userId, rows] of groupRowsByUser(due)) {
     const user = users.get(userId);
     const ready = user ? emailsDue(/** @type {any[]} */ (rows), user) : [];
     if (!user || !ready.length) continue;
+    if (handled >= NOTICE_EMAILS_PER_TICK) break;
+    handled += 1;
     const subject = ready.length === 1 ? `Medlane OS: ${ready[0].title}` : `Medlane OS: ${ready.length} new notifications`;
     let status = "sent";
     try { await sendResendEmail(env, { to: user.email, subject, html: noticeEmailHtml(subject.replace(/^Medlane OS: /, ""), "New in Medlane OS for you:", ready) }); sent += 1; } catch { status = "failed"; }
@@ -2329,15 +2366,16 @@ async function runNotificationDailySummary(env) {
   const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
   const rows = await supabaseFetchAll(env, `/rest/v1/user_notifications?read_at=is.null&in_app=is.true&created_at=gte.${encodeURIComponent(since)}&select=${NOTICE_COLUMNS}&order=created_at.desc`);
   const users = new Map((await allNoticeUsers(env)).map((user) => [user.id, user]));
-  let sent = 0;
+  /** @type {BatchEmail[]} */
+  const outbox = [];
   for (const [userId, mine] of groupRowsByUser(rows)) {
     const user = users.get(userId);
     const list = user ? dailySummaryRows(/** @type {any[]} */ (mine), user) : [];
     if (!user || !list.length) continue;
     const subject = `Medlane OS daily summary: ${list.length} unread`;
-    try { await sendResendEmail(env, { to: user.email, subject, html: noticeEmailHtml("Your daily summary", "Unread notifications from the last 24 hours:", list.slice(0, 25)) }); sent += 1; } catch { /* logged by sendResendEmail */ }
+    outbox.push({ to: user.email, subject, html: noticeEmailHtml("Your daily summary", "Unread notifications from the last 24 hours:", list.slice(0, 25)) });
   }
-  return { sent };
+  return sendResendBatch(env, outbox);
 }
 
 /** Cron, daily: notices past 90 days are archived (deleted from user_notifications). @param {WorkerEnv} env */
@@ -5660,7 +5698,8 @@ async function runFiveMinuteScheduledTasks(event, env) {
   if (!generatesNotices && !(await activityLogReady(env)) && (await activityLogTableExists(env))) tasks.push(runOncePerPeriod(env, "activity-backfill", "v1", () => runActivityBackfill(env)).catch((error) => console.error(JSON.stringify({ message: "Activity backfill failed", error: error.message }))));
   // Notifications: standing alerts generated and fanned out every 15 minutes, emails sent every tick (one per person,
   // quiet hours respected), the 07:00 daily summary, and the 90-day archive pruned at 03:20.
-  tasks.push(runNotificationEmails(env).catch((error) => console.error(JSON.stringify({ message: "Notification emails failed", error: error.message }))));
+  // Not on the 18:00 digest ticks (:00 :10 :20 …): the digest needs that invocation's request budget.
+  if (!(inDigestHour && Number(scheduled.minute) % 10 === 0)) tasks.push(runNotificationEmails(env).catch((error) => console.error(JSON.stringify({ message: "Notification emails failed", error: error.message }))));
   if (generatesNotices) {
     tasks.push(runNotificationGeneration(env).catch((error) => console.error(JSON.stringify({ message: "Notification generation failed", error: error.message }))));
   }
@@ -6042,6 +6081,8 @@ async function composeAndSendDigest(env, { periodLabel, auditSinceIso, auditLimi
 
   const subject = `Medlane OS — ${periodLabel} Digest`;
   const recipients = await digestRecipients(env, allRoles);
+  /** @type {BatchEmail[]} */
+  const outbox = [];
   const snapshotByBody = new Map(); // one R2 snapshot per distinct body, shared by recipients with the same role mix
   for (const [emailKey, { email, roles }] of recipients) {
     if (progress.sentEmails.has(emailKey)) continue; // already delivered this period
@@ -6087,9 +6128,7 @@ async function composeAndSendDigest(env, { periodLabel, auditSinceIso, auditLimi
       if (!snapshotByBody.has(bodyHtml)) {
         snapshotByBody.set(bodyHtml, await saveDigestMessageSnapshot(env, { periodLabel, role: roleList.join(", "), subject, html }).catch(() => null));
       }
-      await sendResendEmail(env, { to: email, subject, html, digestMessageId: snapshotByBody.get(bodyHtml) });
-      progress.sentEmails.add(emailKey);
-      await saveDigestProgress(env, periodLabel, progress);
+      outbox.push({ to: email, subject, html, digestMessageId: snapshotByBody.get(bodyHtml) });
     } catch (/** @type {any} */ error) {
       // Leave this recipient out of the ledger so the next retry picks them up; a single
       // failure must not stop the rest of the list.
@@ -6097,6 +6136,12 @@ async function composeAndSendDigest(env, { periodLabel, auditSinceIso, auditLimi
       await recordSystemLog(env, { action: "Digest email failed", module: "Email", record: `${email}: ${error.message}` }).catch(() => null);
     }
   }
+  // One request for everyone, then one ledger save. If Resend refuses the batch this throws, the job
+  // isn't marked done, and the next tick retries.
+  await sendResendBatch(env, outbox, async (delivered) => {
+    delivered.forEach(({ to }) => progress.sentEmails.add(to.toLowerCase()));
+    await saveDigestProgress(env, periodLabel, progress);
+  });
   return { discord: discordResult, recipients: recipients.size, sent: progress.sentEmails.size };
 }
 
