@@ -284,7 +284,7 @@ async function submitModal(event) {
         const deductions = paymentRequestRowDeductions(row);
         return { invoice: row.invoice, particulars: row.invoice, amount: row.amount, amountDue: row.amountDue, withholdingTax: row.withholdingTax, expandedWithholdingTax: row.expandedWithholdingTax, netAmount: deductions.total };
       });
-      gross = items.reduce((sum, item) => sum + item.amount, 0);
+      gross = roundMoney(items.reduce((sum, item) => sum + item.amount, 0));
       withholdingTax = items.reduce((sum, item) => sum + paymentRequestRowDeductions(item).withholdingTax, 0);
       expandedWithholdingTax = items.reduce((sum, item) => sum + paymentRequestRowDeductions(item).expandedWithholdingTax, 0);
       // "total" must tally with the entered Net Amount (cash) — item.netAmount is the
@@ -302,8 +302,8 @@ async function submitModal(event) {
     const linkedSales = /** @type {any[]} */ (invoiceIds.map((id) => findSaleByDocumentInput(id)).filter(Boolean));
     if (invoiceIds.length && linkedSales.length !== invoiceIds.length) return toast("One or more selected invoices could not be found.");
     if (linkedSales.length) {
-      const combinedBalance = linkedSales.reduce((sum, sale) => sum + Math.max(Number(sale.net || 0) - Number(sale.paid || 0), 0), 0);
-      if (total > combinedBalance) return toast(`Total (${peso.format(total)}) exceeds the combined balance of the selected invoice(s) (${peso.format(combinedBalance)}).`);
+      const combinedBalance = roundMoney(linkedSales.reduce((sum, sale) => sum + Math.max(Number(sale.net || 0) - Number(sale.paid || 0), 0), 0));
+      if (roundMoney(total) > combinedBalance) return toast(`Total (${peso.format(total)}) exceeds the combined balance of the selected invoice(s) (${peso.format(combinedBalance)}).`);
     }
     const isCollection = linkedSales.length > 0;
     const nowStamp = new Date().toLocaleString("en-US", { month: "short", day: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit", timeZone: "Asia/Manila" });

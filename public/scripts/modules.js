@@ -6790,7 +6790,9 @@ function collectPaymentRequestLines() {
 }
 /** @param {any} rows @param {any} netAmount */
 function paymentRequestNetAmountExceeded(rows, netAmount) {
-  return netAmount > 0 && rows.reduce((/** @type {number} */ sum, /** @type {any} */ row) => sum + Number(row.amount || 0), 0) > netAmount;
+  // Compared in whole centavos: adding decimals can leave 24926.690000000002, which isn't really over.
+  const total = roundMoney(rows.reduce((/** @type {number} */ sum, /** @type {any} */ row) => sum + Number(row.amount || 0), 0));
+  return netAmount > 0 && total > roundMoney(netAmount);
 }
 
 const EXPENSE_CLASSIFICATION_OPTIONS = ["PER DIEM", "SERVICE", "REPAIR & MAINTENANCE", "INSURANCE", "TRANSPORTATION & LOGISTICS", "FUEL", "ACCOMMODATION", "REPRESENTATION", "REPLENISHMENT", "LEGAL AND PROFESSIONAL", "OFFICE SUPPLIES"];
