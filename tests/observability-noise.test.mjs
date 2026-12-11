@@ -30,6 +30,13 @@ describe("12-hour sign-out", () => {
     assert.equal((await response.json()).error, "SESSION_EXPIRED_12H");
     assert.equal(errors.mock.callCount(), 0);
   });
+  test("an expired access token (e.g. the live-update socket reconnecting) isn't logged either", async () => {
+    const errors = mock.method(console, "error", () => {});
+    globalThis.fetch = async () => Response.json({ message: "token is expired" }, { status: 401 });
+    const response = await worker.default.fetch(new Request("https://medlane.test/api/live?sid=x", { headers: { upgrade: "websocket", "sec-websocket-protocol": "medlane-live, old-token" } }), { ...env, SUPABASE_ANON_KEY: "anon", LIVE_HUB: {} }, { waitUntil() {} });
+    assert.equal(response.status, 401);
+    assert.equal(errors.mock.callCount(), 0);
+  });
   test("a revoked session is still logged", async () => {
     const errors = mock.method(console, "error", () => {});
     fakeSession(new Date().toISOString(), new Date().toISOString());

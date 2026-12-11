@@ -8519,8 +8519,8 @@ export default {
 
       return env.ASSETS.fetch(request);
     } catch (/** @type {any} */ error) {
-      // The 12-hour sign-out is normal (the client sends the person to the login page), not a fault.
-      if (error.message !== "SESSION_EXPIRED_12H") console.error(JSON.stringify({ message: error.message, path: url.pathname }));
+      // A login running out is normal (the client refreshes it or shows the login page), not a fault.
+      if (!["SESSION_EXPIRED_12H", "Invalid or expired session"].includes(error.message)) console.error(JSON.stringify({ message: error.message, path: url.pathname }));
       const status = /Authentication required|Invalid or expired|Invalid app session|SESSION_REVOKED|SESSION_EXPIRED_12H/.test(error.message) ? 401 : /No Medlane profile|permission|^Only |cannot approve/.test(error.message) ? 403 : /can no longer be edited|already in use|Duplicate/.test(error.message) ? 409 : /^Invoice [^:]+: |^Calendar event|calendar events as yourself|^Stock changed:|^Unknown purchase order status|must start as Pending Approval/.test(error.message) ? 422 : /^Recon conflict/.test(error.message) ? 409 : /^Recon: /.test(error.message) ? 422 : /^Stock is busy/.test(error.message) ? 503 : /MEMO_NOT_FOUND/.test(error.message) ? 404 : /APP_STATE_CONFLICT/.test(error.message) ? 409 : /STORAGE_LIMIT_REACHED/.test(error.message) ? 409 : 500;
       return json({ error: error.message || "Server error" }, { status });
     }
