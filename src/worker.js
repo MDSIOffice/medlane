@@ -5724,9 +5724,11 @@ async function runFiveMinuteScheduledTasks(event, env) {
     const { dayKey } = manilaPeriodKeys(scheduled);
     tasks.push(runOncePerPeriod(env, "birthday-greetings", dayKey, () => runBirthdayGreetings(env)));
   }
-  // Mon/Fri 17:00 Asia/Manila odometer reminder. Retried on the :15/:30/:45 ticks of that same
-  // hour if Discord fails, then dropped (a "start of week" ping at 6 PM would be misleading).
-  if (scheduled.hour === "17" && ["Mon", "Fri"].includes(scheduled.weekday) && ["00", "15", "30", "45"].includes(scheduled.minute)) {
+  // Odometer reminder, Asia/Manila: Monday 07:00 (start of week), Friday 17:00 (end of week).
+  // Retried on the :15/:30/:45 ticks of that same hour if Discord fails, then dropped (a late
+  // "start of week" / "before you head out" ping would be misleading).
+  const odometerHour = scheduled.weekday === "Mon" ? "07" : scheduled.weekday === "Fri" ? "17" : null;
+  if (odometerHour && scheduled.hour === odometerHour && ["00", "15", "30", "45"].includes(scheduled.minute)) {
     const { dayKey } = manilaPeriodKeys(scheduled);
     tasks.push(runOncePerPeriod(env, "odometer-reminder", dayKey, () => runOdometerReminder(env, scheduled.weekday)));
   }

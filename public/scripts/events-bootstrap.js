@@ -1220,6 +1220,18 @@ qs("#receivables-tracker").addEventListener("click", (event) => {
     showSection("collections", { scrollTop: true });
     return canEditModule("collections") ? openModal("paymentRequest") : toast("Editing is disabled for Collections in User Settings.");
   }
+  // Everything open is collected, only awaiting deposit: open that collection (or, if several,
+  // the client's collections) in Collections, where Mark deposited lives.
+  const gotoDeposit = closestEl(target, "[data-receivables-goto-deposit]");
+  if (gotoDeposit) {
+    collectionsTab = "receipts";
+    collectionsView = uiBlankViewState();
+    collectionsMethod = "all";
+    const receiptNo = String(gotoDeposit.dataset.receivablesGotoDeposit || "");
+    if (receiptNo) collectionsView.sel = receiptNo;
+    else collectionsView.q = String(gotoDeposit.dataset.receivablesGotoClient || "");
+    return showSection("collections", { scrollTop: true });
+  }
   const logFollowup = closestEl(target, "[data-receivables-log-followup]");
   if (logFollowup) {
     receivablesTab = "followups";

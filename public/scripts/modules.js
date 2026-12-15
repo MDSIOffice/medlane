@@ -5515,6 +5515,20 @@ function fmtDateSafe(value) {
   return Number.isNaN(parsed.getTime()) ? "" : fmtDate(parsed);
 }
 
+/**
+ * The drawer's main button. When everything the client owes is already collected and only
+ * waiting to be deposited, recording another collection would double-collect it, so the
+ * button takes them to the collection(s) to mark deposited instead.
+ * @param {ReturnType<typeof receivablesByClient>[number]} entry
+ */
+function receivablesPrimaryAction(entry) {
+  const waiting = entry.invoices.reduce((sum, invoice) => sum + invoice.undeposited, 0);
+  if (!(entry.total > 0.005 && entry.total - waiting <= 0.005)) return `<button data-record-client-collection="${escapeHtml(entry.client)}">Record collection</button>`;
+  const awaiting = receivablesAwaitingDeposit();
+  const receipts = [...new Set(entry.invoices.flatMap((invoice) => (awaiting.get(invoice.sale)?.payments || []).map(({ payment }) => String(payment.paymentRequestCvNo || payment.receiptNo || ""))).filter(Boolean))];
+  return `<button data-receivables-goto-deposit="${escapeHtml(receipts.length === 1 ? receipts[0] : "")}" data-receivables-goto-client="${escapeHtml(entry.client)}">Mark deposited${receipts.length === 1 ? ` (${escapeHtml(receipts[0])})` : ""}</button>`;
+}
+
 /** @param {number} value */
 function receivablesShort(value) { return value > 0.005 ? salesPesoShort(value) : "—"; }
 
@@ -5708,7 +5722,7 @@ function receivablesTabModel(tab) {
             : entry.risk === "escalate" ? { text: "Has balances 61–90 days past due. Escalate before it goes over 90 days.", tone: "orange" }
             : entry.risk === "risk" ? { text: "Has balances more than 90 days past due.", tone: "red" } : undefined,
           actions: [
-            ...uiAdoptActions(`<button data-record-client-collection="${escapeHtml(entry.client)}">Record collection</button><button data-create-soa="${escapeHtml(entry.client)}">Send statement</button><button data-receivables-log-followup="${escapeHtml(entry.client)}">Log follow-up</button><button data-client-invoices="${escapeHtml(entry.client)}">View invoices</button>`).buttons,
+            ...uiAdoptActions(`${receivablesPrimaryAction(entry)}<button data-create-soa="${escapeHtml(entry.client)}">Send statement</button><button data-receivables-log-followup="${escapeHtml(entry.client)}">Log follow-up</button><button data-client-invoices="${escapeHtml(entry.client)}">View invoices</button>`).buttons,
           ],
         };
       },
@@ -6733,6 +6747,23 @@ function paymentRequestRowBalance(clientName, invoice) {
   return sale ? Math.max(Number(sale.net || 0) - Number(sale.paid || 0), 0) : 0;
 }
 
+/**
+ * Why a typed invoice isn't in this client's pick list, when the reason is that it's already
+ * fully collected: the collection picker leaves out invoices with nothing left to pay, but
+ * Receivables keeps them open until the collection is deposited, so people come here to
+ * record it again. Returns "" when there's nothing to say.
+ * @param {string} clientName @param {string} invoice
+ */
+function paymentRequestCollectedNotice(clientName, invoice) {
+  if (!invoice) return "";
+  const sale = data.sales.find((entry) => (entry.documentNo || entry.id) === invoice && entry.status !== "Cancelled" && (!clientName || entry.client === clientName));
+  if (!sale || Number(sale.net || 0) - Number(sale.paid || 0) > 0.005) return "";
+  const waiting = receivablesAwaitingDeposit().get(sale);
+  if (!waiting) return `${invoice} is already fully paid. There's nothing left to collect on it.`;
+  const receipts = [...new Set(waiting.payments.map(({ payment }) => String(payment.paymentRequestCvNo || payment.receiptNo || "")).filter(Boolean))];
+  return `${invoice} is already fully collected (${peso.format(waiting.amount)}${receipts.length ? ` on ${receipts.join(", ")}` : ""}, awaiting deposit). Mark that collection deposited in Collections instead of recording it again.`;
+}
+
 /** @param {Record<string, any>} [line] */
 function paymentRequestLineTemplate(line = {}) {
   const clientName = qs("#employee")?.value.trim() || "";
@@ -6744,7 +6775,7 @@ function paymentRequestLineTemplate(line = {}) {
   // Amount Paid starts empty: the person types what was actually collected (a saved line keeps its amount).
   const amountPaid = line.amount != null ? line.amount : 0;
   const balance = Math.max(amountDue - amountPaid, 0);
-  return `<div class="payment-request-line-row payment-request-invoice-row"><div class="field"><label>Invoice</label><input class="payment-request-invoice-input" name="${rowId}" list="${rowId}-options" autocomplete="off" value="${escapeHtml(line.invoice || "")}" placeholder="Type or pick invoice" /><datalist id="${rowId}-options">${paymentRequestInvoiceDatalistOptions(clientName)}</datalist></div><div class="field"><label>Amount Due</label><input class="payment-request-amount-due" readonly value="${amountDue ? amountDue.toFixed(2) : "0.00"}" /></div><div class="field"><label>Amount Paid</label><input class="payment-request-amount" type="number" min="0" step="0.01" value="${amountPaid || ""}" /></div><div class="field"><label>Balance</label><input class="payment-request-balance" readonly value="${balance.toFixed(2)}" /></div><div class="payment-request-row-withholding"><label class="ios-check-row compact-doc-check"><input class="payment-request-row-wtax" type="checkbox" ${wtaxDefault ? "checked" : ""} /><span></span><strong>WTax 5%</strong></label><label class="ios-check-row compact-doc-check"><input class="payment-request-row-ewt" type="checkbox" ${ewtDefault ? "checked" : ""} /><span></span><strong>EWT 1%</strong></label></div><button class="icon-button danger-button remove-payment-request-line" type="button" aria-label="Remove item">Remove</button></div>`;
+  return `<div class="payment-request-line-row payment-request-invoice-row"><div class="field"><label>Invoice</label><input class="payment-request-invoice-input" name="${rowId}" list="${rowId}-options" autocomplete="off" value="${escapeHtml(line.invoice || "")}" placeholder="Type or pick invoice" /><datalist id="${rowId}-options">${paymentRequestInvoiceDatalistOptions(clientName)}</datalist></div><div class="field"><label>Amount Due</label><input class="payment-request-amount-due" readonly value="${amountDue ? amountDue.toFixed(2) : "0.00"}" /></div><div class="field"><label>Amount Paid</label><input class="payment-request-amount" type="number" min="0" step="0.01" value="${amountPaid || ""}" /></div><div class="field"><label>Balance</label><input class="payment-request-balance" readonly value="${balance.toFixed(2)}" /></div><div class="payment-request-row-withholding"><label class="ios-check-row compact-doc-check"><input class="payment-request-row-wtax" type="checkbox" ${wtaxDefault ? "checked" : ""} /><span></span><strong>WTax 5%</strong></label><label class="ios-check-row compact-doc-check"><input class="payment-request-row-ewt" type="checkbox" ${ewtDefault ? "checked" : ""} /><span></span><strong>EWT 1%</strong></label></div><button class="icon-button danger-button remove-payment-request-line" type="button" aria-label="Remove item">Remove</button>${(() => { const notice = paymentRequestCollectedNotice(clientName, line.invoice || ""); return `<p class="payment-request-row-notice" role="status"${notice ? "" : " hidden"}>${escapeHtml(notice)}</p>`; })()}</div>`;
 }
 
 /** @param {any} row @param {{ invoiceChanged?: any }} options */
@@ -6752,6 +6783,12 @@ function syncPaymentRequestRowDerived(row, { invoiceChanged = false } = {}) {
   const clientName = qs("#employee")?.value.trim() || "";
   const invoice = qsIn(row, ".payment-request-invoice-input")?.value.trim() || "";
   const amountDue = paymentRequestRowBalance(clientName, invoice);
+  const noticeEl = qsIn(row, ".payment-request-row-notice");
+  if (noticeEl) {
+    const notice = paymentRequestCollectedNotice(clientName, invoice);
+    noticeEl.textContent = notice;
+    noticeEl.hidden = !notice;
+  }
   const amountDueInput = qsIn(row, ".payment-request-amount-due");
   if (amountDueInput) amountDueInput.value = amountDue.toFixed(2);
   const amountInput = qsIn(row, ".payment-request-amount");
