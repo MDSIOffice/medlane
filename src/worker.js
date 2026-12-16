@@ -5699,11 +5699,17 @@ async function runFiveMinuteScheduledTasks(event, env) {
   // Notifications: standing alerts generated and fanned out every 15 minutes, emails sent every tick (one per person,
   // quiet hours respected), the 07:00 daily summary, and the 90-day archive pruned at 03:20.
   // Not on the 18:00 digest ticks (:00 :10 :20 …): the digest needs that invocation's request budget.
-  if (!(inDigestHour && Number(scheduled.minute) % 10 === 0)) tasks.push(runNotificationEmails(env).catch((error) => console.error(JSON.stringify({ message: "Notification emails failed", error: error.message }))));
+  // The 07:00 daily summary runs on its own ticks (:05/:20/:35/:50 — off the board-monitor and
+  // alert-generation ticks) and skips the per-person emails there too. It used to share the 07:00
+  // tick with the four board monitors, the health check and the perf sampler; that invocation ran
+  // out of subrequests after the summary was sent, its completion flag was never saved, and the
+  // :15 tick sent everyone the summary again.
+  const summaryTick = scheduled.hour === "07" && ["05", "20", "35", "50"].includes(scheduled.minute);
+  if (!(inDigestHour && Number(scheduled.minute) % 10 === 0) && !summaryTick) tasks.push(runNotificationEmails(env).catch((error) => console.error(JSON.stringify({ message: "Notification emails failed", error: error.message }))));
   if (generatesNotices) {
     tasks.push(runNotificationGeneration(env).catch((error) => console.error(JSON.stringify({ message: "Notification generation failed", error: error.message }))));
   }
-  if (scheduled.hour === "07" && ["00", "15", "30", "45"].includes(scheduled.minute)) {
+  if (summaryTick) {
     const { dayKey } = manilaPeriodKeys(scheduled);
     tasks.push(runOncePerPeriod(env, "notification-daily-summary", dayKey, () => runNotificationDailySummary(env)));
   }
