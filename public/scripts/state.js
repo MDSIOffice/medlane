@@ -210,9 +210,11 @@ let ptOverrides = { fields: {}, row: null };
 // The saved template the editor last loaded from (or saved to), for the type in ptLoadedType.
 // Live updates merge field by field against it: a field the user hasn't changed since this
 // baseline takes the incoming saved value; one they have changed keeps their unsaved value.
-/** @type {any} */
+/** @typedef {{ left?: number | null, top?: number | null, width?: number | null, right?: number | null, height?: number | null, spacing?: number | null, fontSize?: number | null, align?: string }} PtBox */
+/** @typedef {{ fields: Record<string, PtBox>, row: PtBox | null }} PtLayout */
+/** @type {string | null} */
 let ptLoadedType = null;
-/** @type {{ fields: Record<string, any>, row: any }} */
+/** @type {PtLayout} */
 let ptBaseline = { fields: {}, row: null };
 /** Field key (or "row") being dragged right now; live updates leave it alone. @type {string | null} */
 let ptDragKey = null;

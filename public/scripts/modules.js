@@ -1681,7 +1681,7 @@ function ptFieldStyleAttr(o) {
   const css = ptFieldStyleCss(o);
   return css ? ` style="${css}"` : "";
 }
-/** @param {any} o */
+/** @param {PtBox | null | undefined} o */
 function ptFieldStyleCss(o) {
   if (!o) return "";
   const parts = [];
@@ -1693,7 +1693,7 @@ function ptFieldStyleCss(o) {
   if (fontSize != null) parts.push(`font-size:${fontSize}px`);
   return parts.join(";");
 }
-/** @param {any} row @param {number} index */
+/** @param {PtBox | null | undefined} row @param {number} index */
 function ptRowStyleCss(row, index) {
   const parts = [`--row:${index}`];
   if (row) {
@@ -1751,13 +1751,15 @@ function ensurePtRowOverride() {
   return ptOverrides.row;
 }
 
-/** @param {any} fields @param {any} row */
+/** @param {unknown} fields @param {unknown} row */
 function ptSnapshot(fields, row) {
   // Sorted keys: the copy that comes back from the server (jsonb) has its keys reordered.
-  /** @param {any} value @returns {any} */
-  const sorted = (value) => value && typeof value === "object" && !Array.isArray(value)
-    ? Object.fromEntries(Object.keys(value).sort().filter((k) => value[k] !== undefined).map((k) => [k, sorted(value[k])]))
-    : value;
+  /** @param {unknown} value @returns {unknown} */
+  const sorted = (value) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+    const obj = /** @type {Record<string, unknown>} */ (value);
+    return Object.fromEntries(Object.keys(obj).sort().filter((k) => obj[k] !== undefined).map((k) => [k, sorted(obj[k])]));
+  };
   return JSON.stringify(sorted({ fields: fields || {}, row: row || null }));
 }
 
@@ -1782,11 +1784,11 @@ function renderPrintTemplates({ force = false } = {}) {
   renderPrintTemplateSidePanel();
 }
 
-/** @param {any} saved */
+/** @param {PrintTemplate | null} saved */
 function mergeLivePrintTemplate(saved) {
   const incoming = { fields: saved?.fields || {}, row: saved?.row || null };
   if (ptSnapshot(incoming.fields, incoming.row) === ptSnapshot(ptBaseline.fields, ptBaseline.row)) return;
-  const same = (/** @type {any} */ a, /** @type {any} */ b) => ptSnapshot(a, null) === ptSnapshot(b, null);
+  const same = (/** @type {unknown} */ a, /** @type {unknown} */ b) => ptSnapshot(a, null) === ptSnapshot(b, null);
   let applied = 0, kept = 0, selectedUpdated = false;
   const keys = new Set([...Object.keys(ptBaseline.fields), ...Object.keys(incoming.fields), ...Object.keys(ptOverrides.fields)]);
   for (const key of keys) {
@@ -1826,7 +1828,7 @@ function buildPrintTemplateCanvas() {
   const def = PRINT_TEMPLATE_FIELDS[type];
   const lower = type.toLowerCase();
   const row = ptOverrides.row;
-  const rowStyleAttr = (/** @type {any} */ index) => ` style="${ptRowStyleCss(row, index)}"`;
+  const rowStyleAttr = (/** @type {number} */ index) => ` style="${ptRowStyleCss(row, index)}"`;
   const pointFieldsHtml = def.point.map((/** @type {any[]} */ [key, label]) => `<span class="field ${key} pt-editable" data-pt-field="${key}" tabindex="0"${ptFieldStyleAttr(ptOverrides.fields[key])}>${escapeHtml(label)}</span>`).join("");
   const rowColsHtml = def.rowCols.map((/** @type {any[]} */ [key, label]) => `<span class="${key} pt-editable pt-row-col" data-pt-field="${key}" tabindex="0"${ptFieldStyleAttr(ptOverrides.fields[key])}>${escapeHtml(label)}</span>`).join("");
   const row0Html = `<div class="${lower}-row pt-editable" data-pt-row-container="1" tabindex="0"${rowStyleAttr(0)}>${rowColsHtml}</div>`;
