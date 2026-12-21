@@ -1678,6 +1678,11 @@ function ptAlign(value) { return ["left", "center", "right", "justify"].includes
 
 /** @param {any} o */
 function ptFieldStyleAttr(o) {
+  const css = ptFieldStyleCss(o);
+  return css ? ` style="${css}"` : "";
+}
+/** @param {any} o */
+function ptFieldStyleCss(o) {
   if (!o) return "";
   const parts = [];
   const left = ptNum(o.left), top = ptNum(o.top), width = ptNum(o.width), fontSize = ptNum(o.fontSize), align = ptAlign(o.align);
@@ -1686,7 +1691,20 @@ function ptFieldStyleAttr(o) {
   if (width != null) parts.push(`width:${width}in`);
   if (align) parts.push(`text-align:${align}`);
   if (fontSize != null) parts.push(`font-size:${fontSize}px`);
-  return parts.length ? ` style="${parts.join(";")}"` : "";
+  return parts.join(";");
+}
+/** @param {any} row @param {number} index */
+function ptRowStyleCss(row, index) {
+  const parts = [`--row:${index}`];
+  if (row) {
+    const top = round3((ptNum(row.top) || 0) + index * (ptNum(row.spacing) || 0));
+    const left = ptNum(row.left), right = ptNum(row.right), height = ptNum(row.height);
+    parts.push(`top:${top}in`);
+    if (left != null) parts.push(`left:${left}in`);
+    if (right != null) parts.push(`right:${right}in`);
+    if (height != null) parts.push(`height:${height}in`);
+  }
+  return parts.join(";");
 }
 
 function ptCanvasScale() {
@@ -1743,24 +1761,20 @@ function ptSnapshot(fields, row) {
   return JSON.stringify(sorted({ fields: fields || {}, row: row || null }));
 }
 
-// Called on tab switches and also by every live-sync re-render (any save by anyone pings it).
-// A background re-render must never throw away positions the user has moved but not saved yet,
-// nor redraw the canvas under an in-progress drag when nothing changed.
+// Called on tab switches (force) and by live-sync re-renders when someone saves a template.
+// A live re-render merges field by field instead of rebuilding: fields the user hasn't touched
+// move to the newly saved position at once; fields with unsaved local edits keep them; the
+// field being dragged is never moved under the pointer.
 /** @param {{ force?: boolean }} [options] */
 function renderPrintTemplates({ force = false } = {}) {
   qsa("#print-template-tabs .tab").forEach((btn) => btn.classList.toggle("active", btn.dataset.ptTab === ptActiveType));
   const saved = printTemplateRecord(ptActiveType);
-  const savedSnapshot = ptSnapshot(saved?.fields, saved?.row);
   if (!force && ptLoadedType === ptActiveType && qs("#print-template-canvas")?.childElementCount) {
-    const hasUnsavedEdits = ptSnapshot(ptOverrides.fields, ptOverrides.row) !== ptLoadedSnapshot;
-    if (savedSnapshot === ptLoadedSnapshot || hasUnsavedEdits) {
-      if (savedSnapshot !== ptLoadedSnapshot) toast(`Someone else saved the ${ptActiveType} template. Your unsaved changes are kept; saving will replace theirs.`);
-      ptLoadedSnapshot = savedSnapshot;
-      return;
-    }
+    mergeLivePrintTemplate(saved);
+    return;
   }
   ptLoadedType = ptActiveType;
-  ptLoadedSnapshot = savedSnapshot;
+  ptBaseline = { fields: structuredClone(saved?.fields || {}), row: saved?.row ? structuredClone(saved.row) : null };
   ptOverrides = { fields: structuredClone(saved?.fields || /** @type {Record<string, any>} */ ({})), row: saved?.row ? structuredClone(saved.row) : null };
   ptSelectedField = null;
   ptSelectedKind = null;
@@ -1768,23 +1782,51 @@ function renderPrintTemplates({ force = false } = {}) {
   renderPrintTemplateSidePanel();
 }
 
+/** @param {any} saved */
+function mergeLivePrintTemplate(saved) {
+  const incoming = { fields: saved?.fields || {}, row: saved?.row || null };
+  if (ptSnapshot(incoming.fields, incoming.row) === ptSnapshot(ptBaseline.fields, ptBaseline.row)) return;
+  const same = (/** @type {any} */ a, /** @type {any} */ b) => ptSnapshot(a, null) === ptSnapshot(b, null);
+  let applied = 0, kept = 0, selectedUpdated = false;
+  const keys = new Set([...Object.keys(ptBaseline.fields), ...Object.keys(incoming.fields), ...Object.keys(ptOverrides.fields)]);
+  for (const key of keys) {
+    const base = ptBaseline.fields[key], theirs = incoming.fields[key], mine = ptOverrides.fields[key];
+    if (same(theirs, base)) continue; // they didn't change this field
+    if (!same(mine, base) || ptDragKey === key) { if (!same(mine, theirs)) kept += 1; continue; }
+    if (theirs) ptOverrides.fields[key] = structuredClone(theirs); else delete ptOverrides.fields[key];
+    qsa(`#print-template-canvas [data-pt-field="${key}"]`).forEach((el) => {
+      const selected = el.classList.contains("pt-selected");
+      el.style.cssText = ptFieldStyleCss(theirs);
+      if (selected) selectedUpdated = true;
+    });
+    applied += 1;
+  }
+  if (!same(incoming.row, ptBaseline.row)) {
+    if (!same(ptOverrides.row, ptBaseline.row) || ptDragKey === "row") { if (!same(ptOverrides.row, incoming.row)) kept += 1; }
+    else {
+      ptOverrides.row = incoming.row ? structuredClone(incoming.row) : null;
+      const row0 = qs('#print-template-canvas [data-pt-row-container="1"]');
+      const row1 = qs('#print-template-canvas [data-pt-row-spacing="1"]');
+      if (row0) row0.style.cssText = ptRowStyleCss(ptOverrides.row, 0);
+      if (row1) row1.style.cssText = ptRowStyleCss(ptOverrides.row, 1);
+      if (ptSelectedKind === "row" || ptSelectedKind === "row-spacing") selectedUpdated = true;
+      applied += 1;
+    }
+  }
+  ptBaseline = { fields: structuredClone(incoming.fields), row: incoming.row ? structuredClone(incoming.row) : null };
+  // Refresh the side panel's numbers, unless the user is typing in it.
+  if (selectedUpdated && !qs("#print-template-panel")?.contains(document.activeElement)) renderPrintTemplateSidePanel();
+  const who = saved?.updatedBy ? String(saved.updatedBy) : "Someone"; // toast() sets textContent
+  if (kept) toast(`${who} saved the ${ptActiveType} template. ${applied ? `${applied} change${applied === 1 ? "" : "s"} applied; ` : ""}${kept} field${kept === 1 ? "" : "s"} you're editing kept your version — saving will keep yours.`);
+  else if (applied) toast(`${who} updated the ${ptActiveType} template.`);
+}
+
 function buildPrintTemplateCanvas() {
   const type = ptActiveType;
   const def = PRINT_TEMPLATE_FIELDS[type];
   const lower = type.toLowerCase();
   const row = ptOverrides.row;
-  const rowStyleAttr = (/** @type {any} */ index) => {
-    const parts = [`--row:${index}`];
-    if (row) {
-      const top = round3((ptNum(row.top) || 0) + index * (ptNum(row.spacing) || 0));
-      const left = ptNum(row.left), right = ptNum(row.right), height = ptNum(row.height);
-      parts.push(`top:${top}in`);
-      if (left != null) parts.push(`left:${left}in`);
-      if (right != null) parts.push(`right:${right}in`);
-      if (height != null) parts.push(`height:${height}in`);
-    }
-    return ` style="${parts.join(";")}"`;
-  };
+  const rowStyleAttr = (/** @type {any} */ index) => ` style="${ptRowStyleCss(row, index)}"`;
   const pointFieldsHtml = def.point.map((/** @type {any[]} */ [key, label]) => `<span class="field ${key} pt-editable" data-pt-field="${key}" tabindex="0"${ptFieldStyleAttr(ptOverrides.fields[key])}>${escapeHtml(label)}</span>`).join("");
   const rowColsHtml = def.rowCols.map((/** @type {any[]} */ [key, label]) => `<span class="${key} pt-editable pt-row-col" data-pt-field="${key}" tabindex="0"${ptFieldStyleAttr(ptOverrides.fields[key])}>${escapeHtml(label)}</span>`).join("");
   const row0Html = `<div class="${lower}-row pt-editable" data-pt-row-container="1" tabindex="0"${rowStyleAttr(0)}>${rowColsHtml}</div>`;
@@ -1918,6 +1960,7 @@ function startPtDrag(e) {
     startTop = row.top; startSpacing = row.spacing;
   }
   let moved = false;
+  ptDragKey = kind === "row" || kind === "row-spacing" ? "row" : key;
   try { el.setPointerCapture(e.pointerId); } catch { /* ignore unsupported pointer capture */ }
   /** @param {any} ev */
   function onMove(ev) {
@@ -1933,6 +1976,7 @@ function startPtDrag(e) {
   function onUp() {
     document.removeEventListener("pointermove", onMove);
     document.removeEventListener("pointerup", onUp);
+    ptDragKey = null;
     if (moved) toast("Position updated. Click Save Template to keep it.");
   }
   document.addEventListener("pointermove", onMove);
@@ -1984,7 +2028,7 @@ async function savePrintTemplate(silent = false) {
   const list = data.printTemplates || (data.printTemplates = []);
   const idx = list.findIndex((t) => t.type === ptActiveType);
   if (idx >= 0) list[idx] = record; else list.push(record);
-  if (ptLoadedType === ptActiveType) ptLoadedSnapshot = ptSnapshot(record.fields, record.row);
+  if (ptLoadedType === ptActiveType) ptBaseline = { fields: structuredClone(record.fields), row: record.row ? structuredClone(record.row) : null };
   const saveResult = await persistRecords({ printTemplates: [record] }, { printTemplates: [record.id] });
   if (!saveResult?.ok) return;
   log(`Saved ${ptActiveType} print template`, "Settings", `Custom print layout updated for ${ptActiveType}`, { save: false });

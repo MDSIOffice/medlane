@@ -207,11 +207,15 @@ let demoRowUid = 0;
 let ptActiveType = "SI";
 /** @type {{ fields: Record<string, any>, row: any }} */
 let ptOverrides = { fields: {}, row: null };
-// What the editor last loaded from (or saved to) data.printTemplates, for the type in
-// ptLoadedType: lets a background re-render tell "nothing changed" from "unsaved local edits".
+// The saved template the editor last loaded from (or saved to), for the type in ptLoadedType.
+// Live updates merge field by field against it: a field the user hasn't changed since this
+// baseline takes the incoming saved value; one they have changed keeps their unsaved value.
 /** @type {any} */
 let ptLoadedType = null;
-let ptLoadedSnapshot = "";
+/** @type {{ fields: Record<string, any>, row: any }} */
+let ptBaseline = { fields: {}, row: null };
+/** Field key (or "row") being dragged right now; live updates leave it alone. @type {string | null} */
+let ptDragKey = null;
 /** @type {any} */
 let ptSelectedField = null;
 /** @type {any} */
