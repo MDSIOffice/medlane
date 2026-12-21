@@ -1733,9 +1733,34 @@ function ensurePtRowOverride() {
   return ptOverrides.row;
 }
 
-function renderPrintTemplates() {
+/** @param {any} fields @param {any} row */
+function ptSnapshot(fields, row) {
+  // Sorted keys: the copy that comes back from the server (jsonb) has its keys reordered.
+  /** @param {any} value @returns {any} */
+  const sorted = (value) => value && typeof value === "object" && !Array.isArray(value)
+    ? Object.fromEntries(Object.keys(value).sort().filter((k) => value[k] !== undefined).map((k) => [k, sorted(value[k])]))
+    : value;
+  return JSON.stringify(sorted({ fields: fields || {}, row: row || null }));
+}
+
+// Called on tab switches and also by every live-sync re-render (any save by anyone pings it).
+// A background re-render must never throw away positions the user has moved but not saved yet,
+// nor redraw the canvas under an in-progress drag when nothing changed.
+/** @param {{ force?: boolean }} [options] */
+function renderPrintTemplates({ force = false } = {}) {
   qsa("#print-template-tabs .tab").forEach((btn) => btn.classList.toggle("active", btn.dataset.ptTab === ptActiveType));
   const saved = printTemplateRecord(ptActiveType);
+  const savedSnapshot = ptSnapshot(saved?.fields, saved?.row);
+  if (!force && ptLoadedType === ptActiveType && qs("#print-template-canvas")?.childElementCount) {
+    const hasUnsavedEdits = ptSnapshot(ptOverrides.fields, ptOverrides.row) !== ptLoadedSnapshot;
+    if (savedSnapshot === ptLoadedSnapshot || hasUnsavedEdits) {
+      if (savedSnapshot !== ptLoadedSnapshot) toast(`Someone else saved the ${ptActiveType} template. Your unsaved changes are kept; saving will replace theirs.`);
+      ptLoadedSnapshot = savedSnapshot;
+      return;
+    }
+  }
+  ptLoadedType = ptActiveType;
+  ptLoadedSnapshot = savedSnapshot;
   ptOverrides = { fields: structuredClone(saved?.fields || /** @type {Record<string, any>} */ ({})), row: saved?.row ? structuredClone(saved.row) : null };
   ptSelectedField = null;
   ptSelectedKind = null;
@@ -1954,10 +1979,12 @@ async function resetPtAll() {
 /** @param {boolean} [silent] */
 async function savePrintTemplate(silent = false) {
   if (!silent && !(await confirmFinalSave(`Save ${ptActiveType} print template?`))) return;
-  const record = { id: ptActiveType, type: ptActiveType, fields: ptOverrides.fields, row: ptOverrides.row || undefined, updatedBy: currentUser?.name || "System User", updatedAt: fmtDate(today) };
+  // Copies, not ptOverrides itself: edits made after this save must not leak into the saved record.
+  const record = { id: ptActiveType, type: ptActiveType, fields: structuredClone(ptOverrides.fields), row: ptOverrides.row ? structuredClone(ptOverrides.row) : undefined, updatedBy: currentUser?.name || "System User", updatedAt: fmtDate(today) };
   const list = data.printTemplates || (data.printTemplates = []);
   const idx = list.findIndex((t) => t.type === ptActiveType);
   if (idx >= 0) list[idx] = record; else list.push(record);
+  if (ptLoadedType === ptActiveType) ptLoadedSnapshot = ptSnapshot(record.fields, record.row);
   const saveResult = await persistRecords({ printTemplates: [record] }, { printTemplates: [record.id] });
   if (!saveResult?.ok) return;
   log(`Saved ${ptActiveType} print template`, "Settings", `Custom print layout updated for ${ptActiveType}`, { save: false });

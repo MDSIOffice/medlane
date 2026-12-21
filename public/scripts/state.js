@@ -207,6 +207,11 @@ let demoRowUid = 0;
 let ptActiveType = "SI";
 /** @type {{ fields: Record<string, any>, row: any }} */
 let ptOverrides = { fields: {}, row: null };
+// What the editor last loaded from (or saved to) data.printTemplates, for the type in
+// ptLoadedType: lets a background re-render tell "nothing changed" from "unsaved local edits".
+/** @type {any} */
+let ptLoadedType = null;
+let ptLoadedSnapshot = "";
 /** @type {any} */
 let ptSelectedField = null;
 /** @type {any} */

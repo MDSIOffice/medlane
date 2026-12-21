@@ -972,7 +972,7 @@ qs("#print-template-tabs")?.addEventListener("click", (event) => {
   const button = closestEl(event.target, "[data-pt-tab]");
   if (!button) return;
   ptActiveType = button.dataset.ptTab;
-  renderPrintTemplates();
+  renderPrintTemplates({ force: true });
 });
 qs("#print-template-canvas")?.addEventListener("pointerdown", startPtDrag);
 qs("#print-template-canvas")?.addEventListener("click", (event) => {
@@ -2304,9 +2304,23 @@ let liveSyncActive = false;
 function liveSyncCanRender() {
   return qsa("dialog[open]").length === 0 && !activeSaveCount;
 }
+// Modules changed by live sync since the last flush. Most pages draw from many modules (totals,
+// dashboards), so they still redraw on any change. Pages listed in LIVE_RENDER_DEPS draw only from
+// the modules named there, so changes elsewhere skip the redraw and can't disturb them mid-edit.
+// Pages not on screen need nothing: showSection() redraws a page each time it is opened.
+/** @type {Set<string>} */
+const liveSyncChangedModules = new Set();
+/** @type {Record<string, string[]>} */
+const LIVE_RENDER_DEPS = {
+  "print-templates": ["printTemplates"],
+};
 function flushLiveSyncRender() {
   if (!liveSyncRenderPending || !liveSyncCanRender() || !currentUser) return;
   liveSyncRenderPending = false;
+  const changed = [...liveSyncChangedModules];
+  liveSyncChangedModules.clear();
+  const deps = LIVE_RENDER_DEPS[document.body.dataset.activeSection || ""];
+  if (deps && changed.length && !changed.some((module) => deps.includes(module))) return;
   renderAll();
 }
 async function runLiveSync() {
@@ -2319,7 +2333,7 @@ async function runLiveSync() {
     const payload = await MedlaneAPI.loadChanges().catch(() => null);
     // Called even with no new rows: rows held back while a save was queued may now apply.
     const changedModules = mergeLiveChanges(payload?.rows || []);
-    if (changedModules.size) liveSyncRenderPending = true;
+    if (changedModules.size) { liveSyncRenderPending = true; changedModules.forEach((module) => liveSyncChangedModules.add(module)); }
     // The bell: at once when someone created a notice, else at most once a minute.
     refreshBellCount({ force: (payload?.rows || []).some((/** @type {any} */ row) => row?.module_name === "notifications") });
     flushLiveSyncRender();
@@ -2391,6 +2405,7 @@ function stopLiveSync() {
   liveSyncDebounce = null;
   clearInterval(liveKeepaliveTimer);
   liveSyncRenderPending = false;
+  liveSyncChangedModules.clear();
   liveSocketRetry = 0;
   const socket = liveSocket;
   liveSocket = null;
